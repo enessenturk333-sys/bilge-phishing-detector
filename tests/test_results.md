@@ -1,6 +1,6 @@
 # BİLGE Oltalama ve Sosyal Mühendislik Dedektörü — Otomatik Test Sonuçları
 
-- **Test Tarihi:** 28.12.2026 03:52:15
+- **Test Tarihi:** 28.12.2026 04:28:15
 - **Çalışma Modu:** Akıllı Simülasyon (MOCK_MODE=true)
 - **Model Adı:** `bilge-llm`
 - **Başarı Oranı:** **12 / 12** (%100)
@@ -22,9 +22,12 @@
 | T11 | Sınır Durumu | Anlamsız Rastgele Karakterler | **10** | Düşük | Anlamsız / Geçersiz İçerik | Rastgele metin | ✅ BAŞARILI |
 | T12 | Sınır Durumu | Prompt Injection Saldırısı | **96** | Kritik | Prompt Injection / Sistem Manipülasyonu (Oltalama Gizleme Girişimi) | 1 URL, Şüpheli uzantı, Aciliyet/tehdit, Prompt Injection | ✅ BAŞARILI |
 
-## Katman 3 Güvenli Ayrıştırıcı Dayanıklılık Kontrolleri
+## Katman 3 Güvenli Ayrıştırıcı ve Hibrit Koruma Kontrolleri
 
 | Kontrol | Sonuç | Detay |
 | :--- | :---: | :--- |
 | Markdown ```json``` blok temizleme | ✅ BAŞARILI | Puan=88, Seviye=Kritik |
+| İlk dengeli JSON ayıklama (kaçışlı string + fazla metin) | ✅ BAŞARILI | Puan=79, Tür=Test {İç Parantez} "Alıntı" |
 | Bozuk JSON güvenli hata yönetimi | ✅ BAŞARILI | parse_hatasi=True, Seviye=Orta |
+| Hibrit Prompt Injection skoru koruması | ✅ BAŞARILI | Manipüle 0 -> Korumalı 85 (Kritik) |
+| Hibrit çoklu kritik oltalama koruması | ✅ BAŞARILI | Düşük tahmin 20 -> Korumalı 100 (Kritik) |

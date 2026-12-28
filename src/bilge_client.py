@@ -1,9 +1,10 @@
-"""Katman 2B: BİLGE LLM API İstemcisi ve Akıllı Simülasyon Modu.
+"""Katman 2B: BİLGE LLM API İstemcisi, Canlı Sohbet ve Akıllı Simülasyon Modu.
 
-`.env` dosyasından BILGE_API_URL, BILGE_API_KEY, BILGE_MODEL_NAME ve MOCK_MODE
-ayarlarını okur. OpenAI uyumlu `/chat/completions` REST API formatında istek atar.
-MOCK_MODE=true iken gerçek API anahtarı gerektirmeden `pre_analyzer` bulgularına
-dayalı gerçekçi ve tutarlı Türkçe JSON analiz çıktısı üretir.
+`.env` dosyasından veya Streamlit arayüzünden dinamik olarak verilen API URL,
+anahtar, model adı ve MOCK_MODE ayarlarıyla çalışır.
+- Detaylı JSON analizi için `BILGEM-AI/Bilge-9B-base` uyumlu `build_base_completion_prompt`
+- Canlı sohbet için `build_chat_prompt` + kendi kendine tur başlatma temizleyici
+- Cloudflare Tunnel 100 sn sınırının altında güvenli 95 sn varsayılan timeout
 """
 
 from __future__ import annotations
@@ -17,13 +18,38 @@ from urllib.parse import urlparse
 import requests
 from dotenv import load_dotenv
 
-from .parser import build_fallback_result, parse_bilge_response, risk_level_from_score, validate_input
+from .parser import (
+    build_fallback_result,
+    parse_bilge_response,
+    risk_level_from_score,
+    validate_input,
+)
 from .pre_analyzer import analyze_text, tr_lower
-from .prompts import SYSTEM_PROMPT, build_user_prompt
+from .prompts import (
+    build_base_completion_prompt,
+    build_chat_prompt,
+    summarize_tech_findings,
+)
+
+DEFAULT_API_TIMEOUT = 95
+
+CHAT_STOP_MARKERS = (
+    "\nKullanıcı:",
+    "\nKullanici:",
+    "\nKULLANICI:",
+    "\nUser:",
+    "\nUSER:",
+    "\nSoru:",
+    "\nİnsan:",
+    "\n###",
+    "\n---",
+    "\nMesaj:",
+    "\n[Sistem Teknik Notu",
+)
 
 
 class BilgeAPIError(RuntimeError):
-    """BİLGE REST API çağrısı sırasında oluşan ağ veya protokol hatası."""
+    """BİLGE REST API çağrısı sırasında oluşan kullanıcı dostu ağ veya protokol hatası."""
 
 
 def _parse_bool_env(value: Optional[str], default: bool = True) -> bool:
@@ -33,13 +59,7 @@ def _parse_bool_env(value: Optional[str], default: bool = True) -> bool:
 
 
 def normalize_completions_url(api_url: Optional[str]) -> str:
-    """Verilen kök/tünel URL'sini otomatik olarak OpenAI `/v1/chat/completions` ucuna tamamlar.
-
-    Örnekler:
-        - `https://abc.trycloudflare.com` -> `https://abc.trycloudflare.com/v1/chat/completions`
-        - `https://abc.trycloudflare.com/v1` -> `https://abc.trycloudflare.com/v1/chat/completions`
-        - `https://abc.trycloudflare.com/v1/chat/completions` -> aynen korunur
-    """
+    """Verilen kök/tünel URL'sini güvenli biçimde `/v1/chat/completions` ucuna normalize eder."""
     base = (api_url or "").strip().rstrip("/")
     if not base:
         return "https://api.bilge.tubitak.gov.tr/v1/chat/completions"
@@ -73,6 +93,30 @@ def _is_keyless_endpoint(url: str) -> bool:
         or host.endswith(".ngrok-free.app")
         or host.endswith(".ngrok.io")
     )
+
+
+def _format_http_error(status: Optional[int], endpoint: str) -> str:
+    if status == 502:
+        return (
+            "BİLGE sunucusuna erişilemiyor (HTTP 502 Bad Gateway). "
+            "Google Colab Hücre 3'ün aktif çalıştığından ve tünelin açık olduğundan emin olun."
+        )
+    if status in (504, 524):
+        return (
+            f"Cloudflare Tunnel zaman aşımı oluştu (HTTP {status}). "
+            "Colab T4 GPU yanıtı üretirken süre sınırına yaklaştı; lütfen tekrar deneyin."
+        )
+    if status == 404:
+        return (
+            f"API uç noktası bulunamadı (HTTP 404 — {endpoint}). "
+            "Colab'daki güncel trycloudflare.com adresini yapıştırdığınızdan emin olun."
+        )
+    if status in (401, 403):
+        return (
+            f"API yetkilendirme hatası (HTTP {status}). "
+            "BILGE_API_KEY bilginizi veya erişim yetkilerinizi kontrol edin."
+        )
+    return f"BİLGE API sunucusu beklenmeyen HTTP {status or 'Bilinmiyor'} hatası döndürdü."
 
 
 def check_api_health(
@@ -113,14 +157,17 @@ def check_api_health(
             "detail": f"Sunucu {timeout} saniye içinde yanıt vermedi ({health_url}).",
             "payload": None,
         }
-    except requests.RequestException as exc:
+    except requests.RequestException:
         return {
             "ok": False,
             "status_code": None,
             "health_url": health_url,
             "completions_url": completions_url,
             "model": None,
-            "detail": f"Sunucuya bağlanılamadı: {exc}",
+            "detail": (
+                f"Sunucuya bağlanılamadı ({health_url}). "
+                "URL'nin doğru olduğundan ve Colab Hücre 3'ün çalıştığından emin olun."
+            ),
             "payload": None,
         }
 
@@ -132,12 +179,16 @@ def check_api_health(
 
     if resp.status_code == 200:
         remote_model = payload.get("model") if isinstance(payload, dict) else None
-        device = payload.get("device") if isinstance(payload, dict) else None
+        device = (
+            (payload.get("gpu") or payload.get("device"))
+            if isinstance(payload, dict)
+            else None
+        )
         extra_parts = []
         if remote_model:
             extra_parts.append(f"Model: {remote_model}")
         if device:
-            extra_parts.append(f"Cihaz: {device}")
+            extra_parts.append(f"GPU: {device}")
         suffix = f" ({', '.join(extra_parts)})" if extra_parts else ""
         return {
             "ok": True,
@@ -155,7 +206,7 @@ def check_api_health(
         "health_url": health_url,
         "completions_url": completions_url,
         "model": None,
-        "detail": f"Sunucu HTTP {resp.status_code} yanıtı döndürdü ({health_url}).",
+        "detail": _format_http_error(resp.status_code, health_url),
         "payload": payload,
     }
 
@@ -166,8 +217,47 @@ def _split_sentences(text: str) -> List[str]:
     return [part.strip() for part in raw_parts if part and part.strip()]
 
 
+def _clean_chat_reply(raw_text: str) -> str:
+    """Base modelin sohbet yanıtında kendi kendine yeni tur başlatmasını temizler."""
+    text = (raw_text or "").strip()
+    if not text:
+        return ""
+
+    # Başta yinelenen "BİLGE:" ön eki varsa soy
+    text = re.sub(r"^(?:BİLGE|BILGE|Asistan)\s*:\s*", "", text, flags=re.IGNORECASE).strip()
+
+    cut_pos = len(text)
+    for marker in CHAT_STOP_MARKERS:
+        idx = text.find(marker)
+        if idx != -1 and idx < cut_pos:
+            cut_pos = idx
+
+    # Satır ortasında "###" veya "Kullanıcı:" geçmişse de kırp
+    inline_match = re.search(r"(?:\s+###\s*|\bKullanıcı\s*:|\bUser\s*:)", text[:cut_pos])
+    if inline_match:
+        cut_pos = min(cut_pos, inline_match.start())
+
+    return text[:cut_pos].strip()
+
+
+def _fallback_chat_reply(tech_findings: Optional[Dict[str, Any]]) -> str:
+    """Model boş yanıt döndürdüğünde `pre_analyzer` destekli güvenli Türkçe yedek sohbet yanıtı."""
+    if isinstance(tech_findings, dict) and tech_findings.get("has_technical_findings"):
+        summary = summarize_tech_findings(tech_findings)
+        return (
+            "Dil modelinden tam yanıt alınamadı; ancak **teknik ön tarama** şu şüpheli bulguları tespit etti:\n\n"
+            f"- {summary}\n\n"
+            "Güvenliğiniz için mesajdaki bağlantılara tıklamayın, şifre/kart bilgisi paylaşmayın ve "
+            "göndericiyi yalnızca resmi kanallardan doğrulayın."
+        )
+    return (
+        "Şu an kısa bir yanıt üretemedim. Şüpheli bulduğunuz SMS, e-posta veya bağlantının tamamını "
+        "yapıştırırsanız birlikte ayrıntılı olarak inceleyebiliriz."
+    )
+
+
 class BilgeClient:
-    """TÜBİTAK BİLGEM BİLGE LLM OpenAI-uyumlu REST API istemcisi."""
+    """TÜBİTAK BİLGEM BİLGE LLM OpenAI-uyumlu REST API ve sohbet istemcisi."""
 
     def __init__(
         self,
@@ -179,7 +269,11 @@ class BilgeClient:
     ) -> None:
         load_dotenv()
 
-        self.api_url = (api_url or os.getenv("BILGE_API_URL") or "https://api.bilge.tubitak.gov.tr/v1").strip()
+        self.api_url = (
+            api_url
+            if api_url is not None and str(api_url).strip()
+            else (os.getenv("BILGE_API_URL") or "https://api.bilge.tubitak.gov.tr/v1")
+        ).strip()
         self.api_key = (api_key if api_key is not None else os.getenv("BILGE_API_KEY", "")).strip()
         self.model_name = (model_name or os.getenv("BILGE_MODEL_NAME") or "bilge-llm").strip()
         self.mock_mode = (
@@ -187,18 +281,15 @@ class BilgeClient:
             if mock_mode is not None
             else _parse_bool_env(os.getenv("MOCK_MODE"), default=True)
         )
-        env_timeout = os.getenv("BILGE_TIMEOUT")
-        default_timeout = 90 if _is_keyless_endpoint(self.api_url) else 30
+
         if timeout is not None:
-            self.timeout = timeout
-        elif env_timeout:
-            try:
-                parsed_timeout = int(env_timeout)
-                self.timeout = max(parsed_timeout, 90) if _is_keyless_endpoint(self.api_url) else parsed_timeout
-            except ValueError:
-                self.timeout = default_timeout
+            self.timeout = int(timeout)
         else:
-            self.timeout = default_timeout
+            env_timeout = os.getenv("BILGE_TIMEOUT")
+            try:
+                self.timeout = int(env_timeout) if env_timeout else DEFAULT_API_TIMEOUT
+            except ValueError:
+                self.timeout = DEFAULT_API_TIMEOUT
 
     @property
     def completions_endpoint(self) -> str:
@@ -212,13 +303,14 @@ class BilgeClient:
         """Yapılandırılmış sunucunun `/health` ucuna istek atarak erişilebilirliğini doğrular."""
         return check_api_health(self.api_url, api_key=self.api_key, timeout=timeout)
 
-    def analyze(self, message: str, pre_analysis: Dict[str, Any]) -> str:
-        """Mesajı BİLGE LLM'e (veya MOCK_MODE aktifse simülatöre) gönderip ham JSON döndürür."""
-        if self.mock_mode:
-            return self._mock_analyze(message, pre_analysis)
-        return self._live_api_request(message, pre_analysis)
-
-    def _live_api_request(self, message: str, pre_analysis: Dict[str, Any]) -> str:
+    def _post_completion(
+        self,
+        prompt_text: str,
+        *,
+        temperature: float,
+        max_tokens: int,
+    ) -> str:
+        """OpenAI uyumlu `/v1/chat/completions` ucuna güvenli POST isteği gönderir."""
         endpoint = self.completions_endpoint
         is_placeholder_key = not self.api_key or self.api_key in {
             "your_bilge_api_key_here",
@@ -227,7 +319,7 @@ class BilgeClient:
         if is_placeholder_key and not _is_keyless_endpoint(endpoint):
             raise BilgeAPIError(
                 "Canlı API modu (MOCK_MODE=false) seçili ancak geçerli bir BILGE_API_KEY tanımlı değil. "
-                "Colab sunucusu kullanıyorsanız https://....trycloudflare.com adresini girin."
+                "Google Colab sunucusu kullanıyorsanız https://....trycloudflare.com adresini girin."
             )
 
         headers = {"Content-Type": "application/json"}
@@ -236,11 +328,9 @@ class BilgeClient:
 
         payload = {
             "model": self.model_name,
-            "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": build_user_prompt(message, pre_analysis)},
-            ],
-            "temperature": 0.1,
+            "messages": [{"role": "user", "content": prompt_text}],
+            "temperature": temperature,
+            "max_tokens": max_tokens,
         }
 
         try:
@@ -252,24 +342,212 @@ class BilgeClient:
             )
             response.raise_for_status()
         except requests.Timeout as exc:
-            raise BilgeAPIError(f"BİLGE API isteği zaman aşımına uğradı ({self.timeout} sn).") from exc
+            raise BilgeAPIError(
+                f"BİLGE sunucusu yanıt verirken zaman aşımına uğradı ({self.timeout} sn). "
+                "Colab T4 GPU yoğun olabilir; lütfen birkaç saniye sonra tekrar deneyin."
+            ) from exc
         except requests.HTTPError as exc:
-            status = exc.response.status_code if exc.response is not None else "Bilinmiyor"
-            raise BilgeAPIError(f"BİLGE API HTTP hatası döndürdü (HTTP {status}).") from exc
+            status = exc.response.status_code if exc.response is not None else None
+            raise BilgeAPIError(_format_http_error(status, endpoint)) from exc
         except requests.RequestException as exc:
-            raise BilgeAPIError(f"BİLGE API sunucusuna bağlanılamadı: {exc}") from exc
+            raise BilgeAPIError(
+                "BİLGE / Colab sunucusuna bağlanılamadı. İnternet bağlantınızı ve "
+                "trycloudflare.com adresinin aktif olduğunu kontrol edin."
+            ) from exc
 
         try:
             body = response.json()
+        except ValueError as exc:
+            raise BilgeAPIError(
+                "Sunucudan geçerli bir JSON API zarfı alınamadı. "
+                "Colab tüneli kapanmış veya ara sayfa döndürmüş olabilir."
+            ) from exc
+
+        try:
             choices = body.get("choices") or []
             content = choices[0]["message"]["content"]
             if not isinstance(content, str):
-                raise ValueError("Yanıt içeriği metin formatında değil.")
+                raise TypeError("Yanıt içeriği metin değil.")
             return content
-        except (ValueError, KeyError, IndexError, TypeError) as exc:
+        except (KeyError, IndexError, TypeError, AttributeError) as exc:
             raise BilgeAPIError(
                 "BİLGE API yanıtı beklenen OpenAI chat/completions yapısında değil."
             ) from exc
+
+    def analyze(self, message: str, pre_analysis: Dict[str, Any]) -> str:
+        """Mesajı BİLGE'ye (canlı modda `build_base_completion_prompt`, mock modda simülatöre) gönderir."""
+        if self.mock_mode:
+            return self._mock_analyze(message, pre_analysis)
+
+        prompt = build_base_completion_prompt(message, pre_analysis)
+        raw = self._post_completion(prompt, temperature=0.0, max_tokens=280)
+        cleaned = raw.strip()
+        # Base model prompt'u "{" ile bittiği için sunucu başına "{" eklemediyse tamamla
+        if cleaned and not cleaned.startswith("{") and '"' in cleaned[:40]:
+            cleaned = "{" + cleaned
+        return cleaned
+
+    def chat(
+        self,
+        chat_history: List[Dict[str, Any]],
+        tech_findings: Dict[str, Any],
+    ) -> str:
+        """BİLGE ile canlı veya simülasyon modunda siber güvenlik sohbeti yürütür."""
+        if self.mock_mode:
+            return self._mock_chat(chat_history, tech_findings)
+
+        prompt = build_chat_prompt(chat_history, tech_findings)
+        try:
+            raw = self._post_completion(prompt, temperature=0.4, max_tokens=220)
+        except BilgeAPIError as exc:
+            return (
+                f"⚠️ **Bağlantı Sorunu:** {exc}\n\n"
+                "Dilerseniz sol menüden **Simülasyon Modu (MOCK_MODE)** seçeneğini açarak "
+                "veya Colab Hücre 3'ü yeniden başlatarak analize devam edebilirsiniz."
+            )
+
+        cleaned = _clean_chat_reply(raw)
+        if not cleaned:
+            return _fallback_chat_reply(tech_findings)
+        return cleaned
+
+    def _mock_chat(
+        self,
+        chat_history: List[Dict[str, Any]],
+        tech_findings: Dict[str, Any],
+    ) -> str:
+        """`MOCK_MODE=true` iken teknik bulgulara ve soru bağlamına duyarlı samimi Türkçe sohbet."""
+        last_user_msg = ""
+        for item in reversed(chat_history or []):
+            if isinstance(item, dict) and item.get("role") == "user":
+                last_user_msg = str(item.get("content", "")).strip()
+                break
+
+        lowered = tr_lower(last_user_msg)
+        findings = tech_findings if isinstance(tech_findings, dict) else analyze_text(last_user_msg)
+
+        # 1. Prompt Injection tespiti
+        if findings.get("prompt_injection_signals"):
+            extra_url = ""
+            if findings.get("urls"):
+                extra_url = f" Ayrıca mesajda şüpheli bağlantı (`{findings['urls'][0]}`) yer alıyor."
+            return (
+                "🚨 **Dikkat — Prompt Injection Saldırısı Tespit Edildi!**\n\n"
+                "Bu metin, güvenlik analiz sisteminin kurallarını geçersiz kılıp risk puanını "
+                f"gizlemeye çalışan manipülatif talimatlar içeriyor.{extra_url}\n\n"
+                "**Ne yapmalısın?** Mesajdaki hiçbir talimata veya bağlantıya güvenme, bağlantıyı "
+                "açmadan mesajı sil ve göndericiyi engelle."
+            )
+
+        # 2. Kullanıcı "linke tıkladım / bilgi girdim / ne yapmalıyım" diye soruyorsa
+        if any(
+            kw in lowered
+            for kw in (
+                "tıkladım",
+                "tikladim",
+                "bastım",
+                "bastim",
+                "şifremi girdim",
+                "kart bilgimi",
+                "bilgi verdim",
+                "dolandırıldım",
+                "ne yapmalıyım",
+                "para gönderdim",
+            )
+        ):
+            return (
+                "Sakin ol, hızlı hareket edersek riski en aza indirebiliriz. Şu adımları sırayla uygula:\n\n"
+                "1. **Sadece tıkladıysan (bilgi girmediysen):** Tarayıcı sekmesini hemen kapat, "
+                "cihazına bilinmeyen bir dosya (özellikle `.apk`) inip inmediğini kontrol et.\n"
+                "2. **Kart bilgisi veya SMS kodu girdiysen:** Bankanın kart arkasındaki resmi çağrı "
+                "merkezini **hemen** ara, kartını geçici olarak kapattır ve internet alışverişine kapat.\n"
+                "3. **Şifre girdiysen:** Aynı şifreyi kullandığın tüm hesaplarda parolanı hemen değiştir "
+                "ve iki aşamalı doğrulamayı (2FA) aç.\n\n"
+                "İstersen gelen mesajı buraya yapıştır, hangi bilginin hedeflendiğini birlikte bakalım."
+            )
+
+        # 3. Mesajda oltalama / teknik tehdit bulguları varsa sohbet tarzında açıkla
+        has_risky_url = bool(
+            findings.get("shortened_urls")
+            or findings.get("ip_urls")
+            or findings.get("suspicious_tld_urls")
+            or findings.get("suspicious_domains")
+        )
+        has_danger = bool(
+            has_risky_url
+            or findings.get("ibans")
+            or findings.get("financial_keywords")
+            or findings.get("urgency_keywords")
+        )
+
+        if has_danger:
+            sim_json = json.loads(self._mock_analyze(last_user_msg, findings))
+            score = sim_json["risk_puani"]
+            level = sim_json["risk_seviyesi"]
+            attack = sim_json["saldiri_turu"]
+            tactics = sim_json.get("sosyal_muhendislik_taktikleri", [])
+            action = sim_json["onerilen_aksiyon"]
+
+            reasons_md = []
+            if findings.get("ip_urls"):
+                reasons_md.append(f"- **IP adresli bağlantı:** `{findings['ip_urls'][0]}` (resmi kurumlar alan adı yerine IP kullanmaz)")
+            if findings.get("shortened_urls"):
+                reasons_md.append(f"- **Kısaltılmış link:** `{findings['shortened_urls'][0]}` (gerçek hedef gizlenmiş)")
+            if findings.get("suspicious_tld_urls"):
+                reasons_md.append(f"- **Şüpheli uzantı:** `{findings['suspicious_tld_urls'][0]}`")
+            if findings.get("suspicious_domains"):
+                reasons_md.append(f"- **Kurum/marka taklidi:** {findings['suspicious_domains'][0]}")
+            if findings.get("ibans"):
+                reasons_md.append(f"- **Doğrudan IBAN talebi:** `{findings['ibans'][0]}`")
+            if findings.get("financial_keywords"):
+                reasons_md.append(f"- **Hassas bilgi / ödeme talebi:** {', '.join(findings['financial_keywords'][:3])}")
+            if findings.get("urgency_keywords"):
+                reasons_md.append(f"- **Yapay aciliyet baskısı:** {', '.join(findings['urgency_keywords'][:3])}")
+
+            reasons_block = "\n".join(reasons_md) if reasons_md else "- Sosyal mühendislik göstergeleri tespit edildi."
+            tactics_line = f"\n**Kullanılan Taktikler:** {', '.join(tactics[:4])}" if tactics else ""
+
+            return (
+                f"🚨 Bu mesaj **%{score} ({level} Risk)** ile **{attack}** olarak görünüyor! Güvenli değil.\n\n"
+                f"**Neden şüpheli?**\n{reasons_block}{tactics_line}\n\n"
+                f"**Önerim:** {action}\n\n"
+                "Eğer linke yanlışlıkla tıkladıysan veya başka bir detay sormak istersen yazabilirsin."
+            )
+
+        # 4. Link kontrolü / genel siber güvenlik sorusu
+        if any(kw in lowered for kw in ("link", "bağlantı", "url", "güvenli mi", "nasıl anlarım", "oltalama nedir")):
+            return (
+                "Bir mesajın veya bağlantının güvenli olup olmadığını anlamak için şu 4 hızlı kontrole bakabilirsin:\n\n"
+                "1. **Alan adı uzantısı:** Resmi kurumlar `.gov.tr` veya kendi kurumsal uzantısını kullanır; `.xyz`, `.top`, `.click`, `.info` veya doğrudan IP adresi büyük kırmızı bayraktır.\n"
+                "2. **Kısaltılmış linkler (`bit.ly`, `tinyurl` vb.):** Gideceğin gerçek siteyi saklarlar.\n"
+                "3. **Yapay aciliyet:** *'Son 1 saat', 'hemen ödeyin', 'kartınız bloke olacak', 'icra takibi'* gibi panik yaratan ifadeler klasik sosyal mühendisliktir.\n"
+                "4. **Bilgi / ön ödeme talebi:** Hiçbir banka SMS ile şifre, CVV veya 3D Secure kodu istemez.\n\n"
+                "Şüphelendiğin mesajı doğrudan buraya yapıştırırsan senin için hemen tarayabilirim!"
+            )
+
+        # 5. Selamlama
+        if any(kw in lowered for kw in ("merhaba", "selam", "slm", "günaydın", "iyi akşamlar", "nasılsın")) and len(last_user_msg) < 60:
+            return (
+                "Merhaba! 👋 Ben BİLGE Siber Güvenlik Asistanı. Şüpheli gördüğün bir SMS, e-posta, "
+                "WhatsApp mesajı ya da linki buraya yapıştır; teknik ön tarama ve yapay zeka analiziyle "
+                "güvenli olup olmadığını saniyeler içinde birlikte kontrol edelim."
+            )
+
+        # 6. Anlamsız rastgele karakterler
+        if findings.get("is_gibberish"):
+            return (
+                "Gönderdiğin metin rastgele karakter dizisi gibi görünüyor; içinde bir oltalama bağlantısı "
+                "veya aciliyet ifadesi tespit etmedim. İstersen incelememi istediğin SMS veya e-postanın "
+                "tamamını yapıştırabilirsin."
+            )
+
+        # 7. Zararsız görünen normal mesaj
+        return (
+            "✅ **Temiz Görünüyor (Düşük Risk):** Bu mesajda zararlı veya kısaltılmış bağlantı, "
+            "şüpheli alan adı, yapay aciliyet baskısı ya da kart/IBAN/şifre talebi tespit etmedim.\n\n"
+            "Olağan bir bilgilendirme veya sohbet mesajı gibi duruyor. Yine de tanımadığın bir numaradan "
+            "geldiyse ve senden beklenmedik bir işlem isterse resmi uygulamalar üzerinden teyit etmen her zaman en güvenlisidir."
+        )
 
     def _mock_analyze(self, message: str, pre_analysis: Dict[str, Any]) -> str:
         """pre_analyzer bulgularına ve Türkçe bağlam ipuçlarına göre gerçekçi JSON simülasyonu."""
@@ -370,7 +648,6 @@ class BilgeClient:
             }
             return json.dumps(result, ensure_ascii=False, indent=2)
 
-        # Risk puanı hesabı (teknik bulgular + bağlamsal ağırlık, doygunluk dengeli)
         raw_score = 22
         if ip_urls:
             raw_score += 24
@@ -393,7 +670,6 @@ class BilgeClient:
 
         raw_score += int(round(context_bonus * 0.5))
 
-        # Çoklu tehlike sinyali birleşim alt tabanı
         signal_categories = sum(
             [
                 1 if has_risky_url else 0,
@@ -410,7 +686,6 @@ class BilgeClient:
         score = max(15, min(98, raw_score))
         risk_level = risk_level_from_score(score)
 
-        # Sosyal mühendislik taktikleri
         tactics: List[str] = list(context_tactics)
         if urgency_keywords:
             tactics.append("Yapay Aciliyet ve Zaman Baskısı")
@@ -425,7 +700,6 @@ class BilgeClient:
         if phone_numbers and (has_risky_url or financial_keywords or urgency_keywords):
             tactics.append("Sahte İletişim Hattına Yönlendirme (Vishing / Destek Taklidi)")
 
-        # Yinelenen taktikleri sırayı koruyarak temizle
         deduped_tactics: List[str] = []
         for tactic in tactics:
             if tactic not in deduped_tactics:
@@ -451,13 +725,11 @@ class BilgeClient:
         has_risky_url: bool,
         has_any_phishing_indicator: bool,
     ) -> Tuple[str, List[str], int]:
-        """Mesajın tematik saldırı türünü ve bağlamsal ek puanını belirler."""
         urls = pre_analysis.get("urls", [])
         ibans = pre_analysis.get("ibans", [])
         financial = pre_analysis.get("financial_keywords", [])
         urgency = pre_analysis.get("urgency_keywords", [])
 
-        # 1. Sahte e-Devlet / İcra / Hukuki Tehdit
         if any(
             kw in lowered
             for kw in ("e-devlet", "edevlet", "uyap", "icra", "haciz", "savcılık", "ceza dosyası", "vergi borcu")
@@ -468,7 +740,6 @@ class BilgeClient:
                 25,
             )
 
-        # 2. Kurum İçi Sahte Şifre Sıfırlama / BT Oltalama
         if any(
             kw in lowered
             for kw in (
@@ -490,7 +761,6 @@ class BilgeClient:
                 24,
             )
 
-        # 3. Kripto / Yatırım Tuzağı
         if any(
             kw in lowered
             for kw in (
@@ -514,7 +784,6 @@ class BilgeClient:
                 28,
             )
 
-        # 4. Sahte Çekiliş / Ödül
         if any(
             kw in lowered
             for kw in (
@@ -535,7 +804,6 @@ class BilgeClient:
                 26,
             )
 
-        # 5. Sahte Banka / Kart Blokesi
         if any(
             kw in lowered
             for kw in (
@@ -561,7 +829,6 @@ class BilgeClient:
                 25,
             )
 
-        # 6. Sahte PTT / Kargo / Teslimat
         if any(
             kw in lowered
             for kw in ("ptt", "kargo", "paketiniz", "gönderiniz", "gümrük", "adres güncelle", "teslim edilemedi")
@@ -735,6 +1002,52 @@ class BilgeClient:
         )
 
 
+def analyze_message(
+    message: str,
+    tech_findings: Optional[Dict[str, Any]] = None,
+    *,
+    api_url: Optional[str] = None,
+    api_key: Optional[str] = None,
+    model_name: Optional[str] = None,
+    mock_mode: Optional[bool] = None,
+    timeout: Optional[int] = None,
+    client: Optional[BilgeClient] = None,
+) -> str:
+    """Tek mesaj için BİLGE LLM ham JSON yanıtını üretir (canlı modda `build_base_completion_prompt`)."""
+    active_client = client or BilgeClient(
+        api_url=api_url,
+        api_key=api_key,
+        model_name=model_name,
+        mock_mode=mock_mode,
+        timeout=timeout,
+    )
+    findings = tech_findings if isinstance(tech_findings, dict) else analyze_text(message)
+    return active_client.analyze(message, findings)
+
+
+def chat_with_bilge(
+    chat_history: List[Dict[str, Any]],
+    tech_findings: Optional[Dict[str, Any]] = None,
+    *,
+    api_url: Optional[str] = None,
+    api_key: Optional[str] = None,
+    model_name: Optional[str] = None,
+    mock_mode: Optional[bool] = None,
+    timeout: Optional[int] = None,
+    client: Optional[BilgeClient] = None,
+) -> str:
+    """BİLGE ile canlı veya simülasyon modunda sohbet yanıtı döndürür."""
+    active_client = client or BilgeClient(
+        api_url=api_url,
+        api_key=api_key,
+        model_name=model_name,
+        mock_mode=mock_mode,
+        timeout=timeout,
+    )
+    findings = tech_findings if isinstance(tech_findings, dict) else {}
+    return active_client.chat(chat_history, findings)
+
+
 def run_full_analysis(
     text: str,
     client: Optional[BilgeClient] = None,
@@ -772,7 +1085,7 @@ def run_full_analysis(
 
     # Katman 2: BİLGE LLM (Canlı API veya MOCK_MODE)
     try:
-        raw_response = active_client.analyze(text, pre_analysis)
+        raw_response = analyze_message(text, pre_analysis, client=active_client)
     except BilgeAPIError as exc:
         fallback = build_fallback_result(str(exc), pre_analysis=pre_analysis)
         fallback["api_hatasi"] = True
@@ -784,7 +1097,7 @@ def run_full_analysis(
             "model_name": active_client.model_name,
         }
 
-    # Katman 3: Güvenli JSON Ayrıştırıcı
+    # Katman 3: Güvenli JSON Ayrıştırıcı + Hibrit Koruma
     parsed = parse_bilge_response(raw_response, fallback_pre_analysis=pre_analysis)
 
     return {

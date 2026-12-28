@@ -44,8 +44,10 @@ Kullanıcı Mesajı
       │
       ▼
 [Streamlit Türkçe Arayüz — app.py]
-  • Renkli risk skoru göstergesi, taktik etiketleri, şüpheli cümleler,
-    teknik bulgular, önerilen aksiyon ve yerel analiz geçmişi (`history.json`)
+  • Sol menüden iki çalışma modu:
+    1) 💬 BİLGE ile Sohbet & SMS Testi (canlı sohbet + teknik ön tarama şeridi)
+    2) 🔍 Detaylı Rapor Analizi (renkli risk göstergesi, taktikler, şüpheli cümleler, history.json)
+  • Dinamik BİLGE / Colab API URL ayarı ve `/health` bağlantı testi
 ```
 
 ---
@@ -124,7 +126,7 @@ BILGE_API_URL=https://api.bilge.tubitak.gov.tr/v1
 BILGE_API_KEY=your_bilge_api_key_here
 BILGE_MODEL_NAME=bilge-llm
 MOCK_MODE=true
-BILGE_TIMEOUT=30
+BILGE_TIMEOUT=95
 ```
 
 - **Simülasyon Modu (`MOCK_MODE=true`):** BİLGE API anahtarı girilmeden önce `pre_analyzer.py` bulgularına göre gerçekçi ve tutarlı Türkçe JSON analiz sonuçları üretir.
