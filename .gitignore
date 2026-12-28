@@ -1,0 +1,23 @@
+# Ortam ve gizli anahtar dosyaları
+.env
+
+# Python sanal ortamları
+.venv/
+venv/
+env/
+
+# Python derleme ve önbellek dosyaları
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+
+# Yerel analiz geçmişi
+history.json
+
+# IDE ve işletim sistemi dosyaları
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

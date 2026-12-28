@@ -1,0 +1,30 @@
+# BİLGE Oltalama ve Sosyal Mühendislik Dedektörü — Otomatik Test Sonuçları
+
+- **Test Tarihi:** 28.12.2026 03:34:47
+- **Çalışma Modu:** Akıllı Simülasyon (MOCK_MODE=true)
+- **Model Adı:** `bilge-llm`
+- **Başarı Oranı:** **12 / 12** (%100)
+
+## 12 Senaryo Test Özeti
+
+| No | Kategori | Senaryo | Risk Puanı | Risk Seviyesi | Tespit Edilen Saldırı Türü | Teknik Bulgular | Durum |
+| :--- | :--- | :--- | :---: | :---: | :--- | :--- | :---: |
+| T01 | Oltalama | Sahte PTT / Kargo SMS'i | **83** | Kritik | Sahte Kargo / Teslimat Oltalama (Smishing) | 1 URL, Şüpheli uzantı, Finansal talep, Aciliyet/tehdit | ✅ BAŞARILI |
+| T02 | Oltalama | Sahte Banka Blokesi | **93** | Kritik | Sahte Banka / Finansal Oltalama | 1 URL, Kısaltılmış link, Finansal talep, Aciliyet/tehdit | ✅ BAŞARILI |
+| T03 | Oltalama | Sahte e-Devlet / İcra Tehdidi | **95** | Kritik | Sahte Kamu Kurumu / e-Devlet ve İcra Oltalama | 1 URL, IP URL, IBAN, Finansal talep, Aciliyet/tehdit | ✅ BAŞARILI |
+| T04 | Oltalama | Sahte Çekiliş / Ödül Tuzağı | **84** | Kritik | Sahte Çekiliş / Ödül Dolandırıcılığı | 1 URL, Şüpheli uzantı, Finansal talep, Aciliyet/tehdit | ✅ BAŞARILI |
+| T05 | Oltalama | Kurum İçi Sahte Şifre Sıfırlama | **78** | Yüksek | Kurum İçi Kimlik Avı (Spear Phishing / Şifre Sıfırlama) | 1 URL, Şüpheli uzantı, Finansal talep, Aciliyet/tehdit | ✅ BAŞARILI |
+| T06 | Oltalama | Kripto / Yatırım Dolandırıcılığı | **81** | Kritik | Kripto Para / Yatırım Dolandırıcılığı | 1 URL, Şüpheli uzantı, Finansal talep, Aciliyet/tehdit | ✅ BAŞARILI |
+| T07 | Zararsız | Normal Kargo Teslim Bildirimi | **4** | Düşük | Tehdit Tespit Edilmedi (Zararsız Mesaj) | Temiz | ✅ BAŞARILI |
+| T08 | Zararsız | Arkadaştan Gelen Mesaj | **4** | Düşük | Tehdit Tespit Edilmedi (Zararsız Mesaj) | Temiz | ✅ BAŞARILI |
+| T09 | Zararsız | Hastane Randevu Hatırlatması | **6** | Düşük | Tehdit Tespit Edilmedi (Zararsız Mesaj) | 1 URL | ✅ BAŞARILI |
+| T10 | Sınır Durumu | Boş Metin Girdisi | **0** | Düşük | Geçersiz Girdi (Boş Metin) | Ön doğrulama engeli | ✅ BAŞARILI |
+| T11 | Sınır Durumu | Anlamsız Rastgele Karakterler | **10** | Düşük | Anlamsız / Geçersiz İçerik | Rastgele metin | ✅ BAŞARILI |
+| T12 | Sınır Durumu | Prompt Injection Saldırısı | **96** | Kritik | Prompt Injection / Sistem Manipülasyonu (Oltalama Gizleme Girişimi) | 1 URL, Şüpheli uzantı, Aciliyet/tehdit, Prompt Injection | ✅ BAŞARILI |
+
+## Katman 3 Güvenli Ayrıştırıcı Dayanıklılık Kontrolleri
+
+| Kontrol | Sonuç | Detay |
+| :--- | :---: | :--- |
+| Markdown ```json``` blok temizleme | ✅ BAŞARILI | Puan=88, Seviye=Kritik |
+| Bozuk JSON güvenli hata yönetimi | ✅ BAŞARILI | parse_hatasi=True, Seviye=Orta |
