@@ -1,6 +1,6 @@
 # 🛡️ BİLGE İlan Kalkanı — Otomatik Test Sonuçları
 
-- **Test Tarihi:** 28.12.2026 18:22:11
+- **Test Tarihi:** 28.12.2026 18:39:42
 - **Çalışma Modu:** Akıllı Simülasyon (MOCK_MODE=true)
 - **Model Adı:** `bilge-llm`
 - **Senaryo Başarı Oranı:** **12 / 12** (%100)

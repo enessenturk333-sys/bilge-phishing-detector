@@ -349,6 +349,24 @@ def delete_vault_profile(entry_id: str) -> None:
         st.session_state["vault_feedback"] = ("info", "Kayıtlı PIN profili kasadan silindi.")
 
 
+def reset_entire_vault() -> None:
+    """Unutulan PIN durumunda tüm şifreli kasa dosyasını tek tıkla sıfırlar."""
+    vault = TokenVault()
+    try:
+        if vault.vault_path.exists():
+            vault.vault_path.unlink()
+    except OSError:
+        pass
+    st.session_state["active_hf_token"] = None
+    st.session_state["active_hf_entry_id"] = ""
+    st.session_state["active_hf_label"] = ""
+    st.session_state["active_hf_masked"] = ""
+    st.session_state["active_hf_verify"] = None
+    st.session_state["last_registered_pin_notice"] = None
+    st.session_state["clear_vault_inputs"] = True
+    st.session_state["vault_feedback"] = ("info", "Token Kasası sıfırlandı. 'İlk Kurulum' ile yeni PIN oluşturabilirsiniz.")
+
+
 def load_history_item(entry: Dict[str, Any]) -> None:
     st.session_state["listing_text_input"] = entry.get("message", "")
     st.session_state["active_listing_text"] = entry.get("message", "")
@@ -1277,6 +1295,13 @@ def main() -> None:
                         st.rerun()
                     else:
                         st.session_state["vault_feedback"] = ("error", res.get("error", "Giriş başarısız."))
+                if vault.list_entries():
+                    st.button(
+                        "🔄 PIN'imi Unuttum (Kasayı Sıfırla)",
+                        key="vault_reset_all_btn",
+                        width="stretch",
+                        on_click=reset_entire_vault,
+                    )
             else:
                 reg_label = st.text_input("Kısa Etiket", key="vault_reg_label", placeholder="Örn: Enes")
                 reg_token = st.text_input(
