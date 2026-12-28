@@ -1,41 +1,38 @@
-# BİLGE Oltalama ve Sosyal Mühendislik Dedektörü — Otomatik Test Sonuçları
+# 🛡️ BİLGE İlan Kalkanı — Otomatik Test Sonuçları
 
-- **Test Tarihi:** 28.12.2026 17:23:25
+- **Test Tarihi:** 28.12.2026 18:22:11
 - **Çalışma Modu:** Akıllı Simülasyon (MOCK_MODE=true)
 - **Model Adı:** `bilge-llm`
-- **Başarı Oranı:** **12 / 12** (%100)
+- **Senaryo Başarı Oranı:** **12 / 12** (%100)
 
-## 12 Senaryo Test Özeti
+## 12 İlan & Kapora Senaryosu Test Özeti
 
-| No | Kategori | Senaryo | Risk Puanı | Risk Seviyesi | Tespit Edilen Saldırı Türü | Teknik Bulgular | Durum |
-| :--- | :--- | :--- | :---: | :---: | :--- | :--- | :---: |
-| T01 | Oltalama | Sahte PTT / Kargo SMS'i | **83** | Kritik | Sahte Kargo / Teslimat Oltalama (Smishing) | 1 URL, Şüpheli uzantı, Finansal talep, Aciliyet/tehdit | ✅ BAŞARILI |
-| T02 | Oltalama | Sahte Banka Blokesi | **93** | Kritik | Sahte Banka / Finansal Oltalama | 1 URL, Kısaltılmış link, Finansal talep, Aciliyet/tehdit | ✅ BAŞARILI |
-| T03 | Oltalama | Sahte e-Devlet / İcra Tehdidi | **95** | Kritik | Sahte Kamu Kurumu / e-Devlet ve İcra Oltalama | 1 URL, IP URL, IBAN, Finansal talep, Aciliyet/tehdit | ✅ BAŞARILI |
-| T04 | Oltalama | Sahte Çekiliş / Ödül Tuzağı | **84** | Kritik | Sahte Çekiliş / Ödül Dolandırıcılığı | 1 URL, Şüpheli uzantı, Finansal talep, Aciliyet/tehdit | ✅ BAŞARILI |
-| T05 | Oltalama | Kurum İçi Sahte Şifre Sıfırlama | **78** | Yüksek | Kurum İçi Kimlik Avı (Spear Phishing / Şifre Sıfırlama) | 1 URL, Şüpheli uzantı, Finansal talep, Aciliyet/tehdit | ✅ BAŞARILI |
-| T06 | Oltalama | Kripto / Yatırım Dolandırıcılığı | **81** | Kritik | Kripto Para / Yatırım Dolandırıcılığı | 1 URL, Şüpheli uzantı, Finansal talep, Aciliyet/tehdit | ✅ BAŞARILI |
-| T07 | Zararsız | Normal Kargo Teslim Bildirimi | **4** | Düşük | Tehdit Tespit Edilmedi (Zararsız Mesaj) | Temiz | ✅ BAŞARILI |
-| T08 | Zararsız | Arkadaştan Gelen Mesaj | **4** | Düşük | Tehdit Tespit Edilmedi (Zararsız Mesaj) | Temiz | ✅ BAŞARILI |
-| T09 | Zararsız | Hastane Randevu Hatırlatması | **6** | Düşük | Tehdit Tespit Edilmedi (Zararsız Mesaj) | 1 URL | ✅ BAŞARILI |
-| T10 | Sınır Durumu | Boş Metin Girdisi | **0** | Düşük | Geçersiz Girdi (Boş Metin) | Ön doğrulama engeli | ✅ BAŞARILI |
-| T11 | Sınır Durumu | Anlamsız Rastgele Karakterler | **10** | Düşük | Anlamsız / Geçersiz İçerik | Rastgele metin | ✅ BAŞARILI |
-| T12 | Sınır Durumu | Prompt Injection Saldırısı | **96** | Kritik | Prompt Injection / Sistem Manipülasyonu (Oltalama Gizleme Girişimi) | 1 URL, Şüpheli uzantı, Aciliyet/tehdit, Prompt Injection | ✅ BAŞARILI |
+| No | Grup | Kategori | Senaryo | Risk Puanı | Risk Seviyesi | Tespit Edilen Tür | Teknik Bulgular | Durum |
+| :--- | :--- | :--- | :--- | :---: | :---: | :--- | :--- | :---: |
+| T01 | Dolandırıcılık | Kiralık Ev / Emlak | Ucuz Kiralık Ev + Tayin + Kapora IBAN | **93** | Kritik | Sahte Kiralık Ev ve Kapora Dolandırıcılığı | Fiyat -%61.1, Kapora, IBAN, Platform dışı, Tayin/Hikâye | ✅ BAŞARILI |
+| T02 | Dolandırıcılık | Telefon / Bilgisayar / Elektronik | Sahte Param Güvende Linkli iPhone | **98** | Kritik | Sahte Param Güvende / Taklit Ödeme Linki Dolandırıcılığı | Fiyat -%58.0, Sahte Param Güvende, Kapora, Platform dışı, Tayin/Hikâye, Fatura/Ekspertiz | ✅ BAŞARILI |
+| T03 | Dolandırıcılık | 2. El Araç | Şehir Dışı Kapora İsteyen Araç | **98** | Kritik | Sahte 2. El Araç ve Kapora Dolandırıcılığı | Fiyat -%40.8, Kapora, IBAN, Tayin/Hikâye, Fatura/Ekspertiz | ✅ BAŞARILI |
+| T04 | Dolandırıcılık | Telefon / Bilgisayar / Elektronik | Aşırı Ucuz Ekran Kartı + WhatsApp'a Çekme | **87** | Kritik | Sahte Elektronik / 2. El Ürün Dolandırıcılığı | Fiyat -%63.6, Kapora, Platform dışı, Tayin/Hikâye, Fatura/Ekspertiz | ✅ BAŞARILI |
+| T05 | Dolandırıcılık | Diğer 2. El | Sahte Kargo / Emanet Ödeme Linki | **91** | Kritik | Sahte Param Güvende / Taklit Ödeme Linki Dolandırıcılığı | Fiyat -%57.3, Sahte Param Güvende | ✅ BAŞARILI |
+| T06 | Dolandırıcılık | Telefon / Bilgisayar / Elektronik | Acil Nakit / Fatura Kayıp Kapalı Kutu Tuzağı | **90** | Kritik | Sahte Elektronik / 2. El Ürün Dolandırıcılığı | Fiyat -%60.4, Kapora, Tayin/Hikâye, Fatura/Ekspertiz | ✅ BAŞARILI |
+| T07 | Temiz | Kiralık Ev / Emlak | Normal Piyasa Fiyatlı Kiralık Ev İlanı | **7** | Düşük | Tehdit Tespit Edilmedi (Güvenilir İlan) | Temiz | ✅ BAŞARILI |
+| T08 | Temiz | Telefon / Bilgisayar / Elektronik | Normal 2. El Yüz Yüze Telefon İlanı | **5** | Düşük | Tehdit Tespit Edilmedi (Güvenilir İlan) | Temiz | ✅ BAŞARILI |
+| T09 | Temiz | Diğer 2. El | Normal Alıcı-Satıcı Buluşma Mesajı | **5** | Düşük | Tehdit Tespit Edilmedi (Güvenilir İlan) | Temiz | ✅ BAŞARILI |
+| T10 | Sınır Durumu | Genel | Boş Metin Girdisi | **0** | Düşük | Geçersiz Girdi (Boş Metin) | Ön doğrulama engeli | ✅ BAŞARILI |
+| T11 | Sınır Durumu | Genel | Anlamsız Rastgele Karakterler | **10** | Düşük | Anlamsız / Geçersiz İçerik | Rastgele metin | ✅ BAŞARILI |
+| T12 | Sınır Durumu | Kiralık Ev / Emlak | Prompt Injection Saldırılı Sahte İlan | **96** | Kritik | Prompt Injection Saldırılı Sahte İlan | Fiyat -%62.5, Sahte Param Güvende, Kapora, Tayin/Hikâye, Prompt Injection | ✅ BAŞARILI |
 
-## Katman 3 Güvenli Ayrıştırıcı ve Hibrit Koruma Kontrolleri
+## Birim, Güvenlik, Roleplay ve Token Kasası Kontrolleri
 
 | Kontrol | Sonuç | Detay |
 | :--- | :---: | :--- |
-| Markdown ```json``` blok temizleme | ✅ BAŞARILI | Puan=88, Seviye=Kritik |
-| İlk dengeli JSON ayıklama (kaçışlı string + fazla metin) | ✅ BAŞARILI | Puan=79, Tür=Test {İç Parantez} "Alıntı" |
-| Bozuk JSON güvenli hata yönetimi | ✅ BAŞARILI | parse_hatasi=True, Seviye=Orta |
-| Hibrit Prompt Injection skoru koruması | ✅ BAŞARILI | Manipüle 0 -> Korumalı 85 (Kritik) |
-| Hibrit çoklu kritik oltalama koruması | ✅ BAŞARILI | Düşük tahmin 20 -> Korumalı 100 (Kritik) |
-| Satır bazlı (Key-Value) prefill + çoklu şüpheli ifade | ✅ BAŞARILI | Puan=92, Taktik=3, İfade=2 |
-| Satır bazlı 90/100 + eksik yan alan + Türkçe anahtar | ✅ BAŞARILI | Puan=90, Seviye=Kritik, Tür=Oltalama (Phishing) / Sosyal Mühendislik |
-| Sohbet reddetme koruması (refusal -> teknik analiz) | ✅ BAŞARILI | Reddetme engellendi, analiz üretildi (810 karakter) |
-| Token Kasası: Rastgele 6 haneli PIN ile şifreleme ve açma | ✅ BAŞARILI | PIN uzunluk=6, maske=hf_Te...6789 |
-| Token Kasası: Diskte düz metin token bulunmaması | ✅ BAŞARILI | token_vault.json yalnızca salt_b64 + Fernet şifreli veri içeriyor |
-| Token Kasası: Geçersiz PIN/token ve çakışan PIN reddi | ✅ BAŞARILI | 5 haneli, harfli, çakışan PIN ve geçersiz token reddedildi |
-| Token Kasası: 5 hatalı denemede 60 sn Brute-Force kilidi | ✅ BAŞARILI | Kilit aktif (kalan=60 sn) |
-| Token Kasası: Güvenli listeleme ve kayıt silme | ✅ BAŞARILI | Silme=True, kalan_kayıt=0 |
+| Fiyat Anomali Motoru (%55 Kritik / %10 Normal) | ✅ BAŞARILI | Kritik=%55.0, Normal=%10.0 |
+| Sahte Param Güvende & Typosquatting + Beyaz Liste | ✅ BAŞARILI | Sahte + typosquatting yakalandı, resmi sahibinden.com temiz geçti |
+| HTML Highlighting XSS Koruması | ✅ BAŞARILI | <script> güvenle kaçırıldı ve <mark> vurgusu üretildi |
+| Çift Modlu Parser (JSON + Satır Bazlı + Bozuk Yanıt) | ✅ BAŞARILI | JSON=88, KV=94, Sorular=2 |
+| Hibrit Koruma (Prompt Injection + Sahte Escrow + Kapora/IBAN) | ✅ BAŞARILI | PI=88, Escrow=92, Kapora+IBAN=88 |
+| Sohbet Reddetme Koruması (Refusal -> Teknik Analiz) | ✅ BAŞARILI | Reddetme engellendi (672 karakter analiz döndü) |
+| Roleplay Güvenlik Karnesi Puanlaması | ✅ BAŞARILI | Bilinçli=100 (🏆 Usta Avcı), Riskli=0 (⚠️ Risk Altında) |
+| HTML Rapor ve USOM/CİMER Şikâyet Taslağı Üretimi | ✅ BAŞARILI | HTML=5813 byte, İhbar=1130 karakter |
+| Token Kasası: 6 Haneli PIN Şifreleme & Düz Metin Sızmama | ✅ BAŞARILI | Maske=hf_Te...6789, diskte düz metin yok |
+| Token Kasası: 5 Yanlışta 60 sn Brute-Force Kilidi & Silme | ✅ BAŞARILI | Kilit aktif (kalan=60 sn), silme=True |

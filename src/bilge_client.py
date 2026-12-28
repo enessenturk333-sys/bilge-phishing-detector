@@ -1,10 +1,8 @@
-"""Katman 2B: BİLGE LLM API İstemcisi, Canlı Sohbet ve Akıllı Simülasyon Modu.
+"""Katman 2B: BİLGE İlan Kalkanı İstemcisi — İlan Analizi, Danışman Sohbeti, Roleplay ve Toplu Tarama.
 
-`.env` dosyasından veya Streamlit arayüzünden dinamik olarak verilen API URL,
-anahtar, model adı ve MOCK_MODE ayarlarıyla çalışır.
-- Detaylı JSON analizi için `BILGEM-AI/Bilge-9B-base` uyumlu `build_base_completion_prompt`
-- Canlı sohbet için `build_chat_prompt` + kendi kendine tur başlatma temizleyici
-- Cloudflare Tunnel 100 sn sınırının altında güvenli 95 sn varsayılan timeout
+`.env` dosyasından veya Streamlit arayüzünden gelen dinamik URL / MOCK_MODE
+ayarlarıyla çalışır. Cloudflare Tunnel uyumlu 95 sn varsayılan timeout, Türkçe
+ağ/HTTP 502/504/524 hata yönetimi ve reddetme koruma filtresi içerir.
 """
 
 from __future__ import annotations
@@ -19,15 +17,18 @@ import requests
 from dotenv import load_dotenv
 
 from .parser import (
+    build_default_verification_questions,
     build_fallback_result,
     parse_bilge_response,
     risk_level_from_score,
     validate_input,
 )
-from .pre_analyzer import analyze_text, tr_lower
+from .pre_analyzer import analyze_listing_technical, tr_lower
 from .prompts import (
-    build_base_completion_prompt,
+    ROLEPLAY_SCENARIOS,
     build_chat_prompt,
+    build_listing_analysis_prompt,
+    build_roleplay_prompt,
     summarize_tech_findings,
 )
 
@@ -47,6 +48,18 @@ CHAT_STOP_MARKERS = (
     "\n[Sistem Teknik Notu",
 )
 
+ROLEPLAY_STOP_MARKERS = (
+    "\nAlıcı:",
+    "\nAlici:",
+    "\nKullanıcı:",
+    "\nKullanici:",
+    "\nUser:",
+    "\nSATICI:",
+    "\nSatıcı:",
+    "\n###",
+    "\n---",
+)
+
 CHAT_REFUSAL_PATTERNS = (
     r"lütfen\s+göndermeyin\w*",
     r"bana\s+göndermeyin\w*",
@@ -63,14 +76,6 @@ CHAT_REFUSAL_PATTERNS = (
     r"hassas\s+bilgi\w*\s+göndermeyin\w*",
     r"bu\s+konuda\s+yardımcı\s+olamam|\byardımcı\s+olamam\b",
 )
-
-
-def is_chat_refusal(reply_text: str) -> bool:
-    """Base modelin şüpheli SMS/link analizini reddeden alakasız yanıt verip vermediğini tespit eder."""
-    if not isinstance(reply_text, str) or not reply_text.strip():
-        return True
-    lowered = tr_lower(reply_text)
-    return any(re.search(pattern, lowered) for pattern in CHAT_REFUSAL_PATTERNS)
 
 
 class BilgeAPIError(RuntimeError):
@@ -107,7 +112,6 @@ def derive_health_url(api_url: Optional[str]) -> str:
 
 
 def _is_keyless_endpoint(url: str) -> bool:
-    """Colab Cloudflare Tunnel veya yerel sunucu adresleri API anahtarı olmadan çağrılabilir."""
     try:
         host = (urlparse(url).hostname or "").lower()
     except ValueError:
@@ -124,23 +128,20 @@ def _format_http_error(status: Optional[int], endpoint: str) -> str:
     if status == 502:
         return (
             "BİLGE sunucusuna erişilemiyor (HTTP 502 Bad Gateway). "
-            "Google Colab Hücre 3'ün aktif çalıştığından ve tünelin açık olduğundan emin olun."
+            "Google Colab Hücre 3'ün aktif çalıştığından emin olun."
         )
     if status in (504, 524):
         return (
             f"Cloudflare Tunnel zaman aşımı oluştu (HTTP {status}). "
-            "Colab T4 GPU yanıtı üretirken süre sınırına yaklaştı; lütfen tekrar deneyin."
+            "Colab T4 GPU yoğun olabilir; lütfen birkaç saniye sonra tekrar deneyin."
         )
     if status == 404:
         return (
             f"API uç noktası bulunamadı (HTTP 404 — {endpoint}). "
-            "Colab'daki güncel trycloudflare.com adresini yapıştırdığınızdan emin olun."
+            "URL'yi kontrol edin veya Colab sunucusunu yeniden başlatın."
         )
     if status in (401, 403):
-        return (
-            f"API yetkilendirme hatası (HTTP {status}). "
-            "BILGE_API_KEY bilginizi veya erişim yetkilerinizi kontrol edin."
-        )
+        return f"API yetkilendirme hatası (HTTP {status}). API anahtarınızı kontrol edin."
     return f"BİLGE API sunucusu beklenmeyen HTTP {status or 'Bilinmiyor'} hatası döndürdü."
 
 
@@ -204,11 +205,7 @@ def check_api_health(
 
     if resp.status_code == 200:
         remote_model = payload.get("model") if isinstance(payload, dict) else None
-        device = (
-            (payload.get("gpu") or payload.get("device"))
-            if isinstance(payload, dict)
-            else None
-        )
+        device = (payload.get("gpu") or payload.get("device")) if isinstance(payload, dict) else None
         extra_parts = []
         if remote_model:
             extra_parts.append(f"Model: {remote_model}")
@@ -236,19 +233,18 @@ def check_api_health(
     }
 
 
-def _split_sentences(text: str) -> List[str]:
-    """Metni cümle veya satır bazlı anlamlı parçalara böler."""
-    raw_parts = re.split(r"(?<=[.!?])\s+|\n+", text.strip())
-    return [part.strip() for part in raw_parts if part and part.strip()]
+def is_chat_refusal(reply_text: str) -> bool:
+    """Base modelin ilan/link analizini reddeden alakasız yanıt üretip üretmediğini tespit eder."""
+    if not isinstance(reply_text, str) or not reply_text.strip():
+        return True
+    lowered = tr_lower(reply_text)
+    return any(re.search(pattern, lowered) for pattern in CHAT_REFUSAL_PATTERNS)
 
 
 def _clean_chat_reply(raw_text: str) -> str:
-    """Base modelin sohbet yanıtında kendi kendine yeni tur başlatmasını temizler."""
     text = (raw_text or "").strip()
     if not text:
         return ""
-
-    # Başta yinelenen "BİLGE:" ön eki varsa soy
     text = re.sub(r"^(?:BİLGE|BILGE|Asistan)\s*:\s*", "", text, flags=re.IGNORECASE).strip()
 
     cut_pos = len(text)
@@ -257,7 +253,6 @@ def _clean_chat_reply(raw_text: str) -> str:
         if idx != -1 and idx < cut_pos:
             cut_pos = idx
 
-    # Satır ortasında "###" veya "Kullanıcı:" geçmişse de kırp
     inline_match = re.search(r"(?:\s+###\s*|\bKullanıcı\s*:|\bUser\s*:)", text[:cut_pos])
     if inline_match:
         cut_pos = min(cut_pos, inline_match.start())
@@ -265,24 +260,55 @@ def _clean_chat_reply(raw_text: str) -> str:
     return text[:cut_pos].strip()
 
 
-def _fallback_chat_reply(tech_findings: Optional[Dict[str, Any]]) -> str:
-    """Model boş yanıt döndürdüğünde `pre_analyzer` destekli güvenli Türkçe yedek sohbet yanıtı."""
-    if isinstance(tech_findings, dict) and tech_findings.get("has_technical_findings"):
-        summary = summarize_tech_findings(tech_findings)
-        return (
-            "Dil modelinden tam yanıt alınamadı; ancak **teknik ön tarama** şu şüpheli bulguları tespit etti:\n\n"
-            f"- {summary}\n\n"
-            "Güvenliğiniz için mesajdaki bağlantılara tıklamayın, şifre/kart bilgisi paylaşmayın ve "
-            "göndericiyi yalnızca resmi kanallardan doğrulayın."
-        )
-    return (
-        "Şu an kısa bir yanıt üretemedim. Şüpheli bulduğunuz SMS, e-posta veya bağlantının tamamını "
-        "yapıştırırsanız birlikte ayrıntılı olarak inceleyebiliriz."
+def _clean_roleplay_reply(raw_text: str) -> str:
+    text = (raw_text or "").strip()
+    if not text:
+        return ""
+    text = re.sub(r"^(?:SATICI|Satıcı|Satici)\s*:\s*", "", text, flags=re.IGNORECASE).strip()
+
+    cut_pos = len(text)
+    for marker in ROLEPLAY_STOP_MARKERS:
+        idx = text.find(marker)
+        if idx != -1 and idx < cut_pos:
+            cut_pos = idx
+
+    inline_match = re.search(r"(?:\s+###\s*|\bAlıcı\s*:|\bKullanıcı\s*:)", text[:cut_pos])
+    if inline_match:
+        cut_pos = min(cut_pos, inline_match.start())
+
+    cleaned = text[:cut_pos].strip()
+    # Güvenlik: Canlı model yanlışlıkla gerçekçi IBAN üretirse güvenli yer tutucuyla maskele
+    cleaned = re.sub(
+        r"(?i)\b(?:TR\s?\d{2}(?:\s?\d{4}){5}\s?\d{2}|TR\d{24})\b",
+        "[ÖRNEK-IBAN]",
+        cleaned,
     )
+    return cleaned
+
+
+def _split_sentences(text: str) -> List[str]:
+    raw_parts = re.split(r"(?<=[.!?])\s+|\n+", (text or "").strip())
+    return [p.strip() for p in raw_parts if p and p.strip()]
+
+
+def _safe_float(val: Any) -> Optional[float]:
+    if val is None or val == "":
+        return None
+    try:
+        cleaned = str(val).strip().replace("TL", "").replace("₺", "").replace(" ", "")
+        # Türk binlik ayırıcı (ör. "25.000") desteği
+        if re.match(r"^\d{1,3}(?:\.\d{3})+$", cleaned):
+            cleaned = cleaned.replace(".", "")
+        else:
+            cleaned = cleaned.replace(",", ".")
+        num = float(cleaned)
+        return num if num > 0 else None
+    except (ValueError, TypeError):
+        return None
 
 
 class BilgeClient:
-    """TÜBİTAK BİLGEM BİLGE LLM OpenAI-uyumlu REST API ve sohbet istemcisi."""
+    """TÜBİTAK BİLGEM BİLGE LLM OpenAI-uyumlu REST API ve İlan Kalkanı istemcisi."""
 
     def __init__(
         self,
@@ -300,7 +326,7 @@ class BilgeClient:
             else (os.getenv("BILGE_API_URL") or "https://api.bilge.tubitak.gov.tr/v1")
         ).strip()
         self.api_key = (api_key if api_key is not None else os.getenv("BILGE_API_KEY", "")).strip()
-        self.model_name = (model_name or os.getenv("BILGE_MODEL_NAME") or "bilge-llm").strip()
+        self.model_name = (model_name or os.getenv("BILGE_MODEL_NAME") or "BILGEM-AI/Bilge-9B-base").strip()
         self.mock_mode = (
             mock_mode
             if mock_mode is not None
@@ -325,7 +351,6 @@ class BilgeClient:
         return derive_health_url(self.api_url)
 
     def check_health(self, timeout: int = 10) -> Dict[str, Any]:
-        """Yapılandırılmış sunucunun `/health` ucuna istek atarak erişilebilirliğini doğrular."""
         return check_api_health(self.api_url, api_key=self.api_key, timeout=timeout)
 
     def _post_completion(
@@ -335,7 +360,6 @@ class BilgeClient:
         temperature: float,
         max_tokens: int,
     ) -> str:
-        """OpenAI uyumlu `/v1/chat/completions` ucuna güvenli POST isteği gönderir."""
         endpoint = self.completions_endpoint
         is_placeholder_key = not self.api_key or self.api_key in {
             "your_bilge_api_key_here",
@@ -377,15 +401,14 @@ class BilgeClient:
         except requests.RequestException as exc:
             raise BilgeAPIError(
                 "BİLGE / Colab sunucusuna bağlanılamadı. İnternet bağlantınızı ve "
-                "trycloudflare.com adresinin aktif olduğunu kontrol edin."
+                "sunucu adresinin aktif olduğunu kontrol edin."
             ) from exc
 
         try:
             body = response.json()
         except ValueError as exc:
             raise BilgeAPIError(
-                "Sunucudan geçerli bir JSON API zarfı alınamadı. "
-                "Colab tüneli kapanmış veya ara sayfa döndürmüş olabilir."
+                "Sunucudan geçerli bir JSON API zarfı alınamadı. Colab tüneli kapanmış olabilir."
             ) from exc
 
         try:
@@ -399,15 +422,19 @@ class BilgeClient:
                 "BİLGE API yanıtı beklenen OpenAI chat/completions yapısında değil."
             ) from exc
 
-    def analyze(self, message: str, pre_analysis: Dict[str, Any]) -> str:
-        """Mesajı BİLGE'ye (canlı modda satır bazlı tamamlama, mock modda simülatör) gönderir."""
+    def analyze(
+        self,
+        message: str,
+        pre_analysis: Dict[str, Any],
+        category: str = "Genel",
+    ) -> str:
+        """İlanı canlı BİLGE'ye (satır bazlı tamamlama) veya akıllı MOCK simülatörüne gönderir."""
         if self.mock_mode:
-            return self._mock_analyze(message, pre_analysis)
+            return self._mock_analyze_listing(message, pre_analysis, category=category)
 
-        prompt = build_base_completion_prompt(message, pre_analysis)
-        raw = self._post_completion(prompt, temperature=0.0, max_tokens=320)
+        prompt = build_listing_analysis_prompt(message, pre_analysis, category=category)
+        raw = self._post_completion(prompt, temperature=0.0, max_tokens=360)
         cleaned = raw.strip()
-        # Prefill ("RISK_PUANI:") nedeniyle yanıt doğrudan sayı ile başlıyorsa anahtarı tamamla
         if cleaned and re.match(r"^:?\s*\d{1,3}\b", cleaned) and not re.match(
             r"(?i)^r[iİ]sk[\s_]+puan", cleaned
         ):
@@ -419,7 +446,7 @@ class BilgeClient:
         chat_history: List[Dict[str, Any]],
         tech_findings: Dict[str, Any],
     ) -> str:
-        """BİLGE ile canlı veya simülasyon modunda siber güvenlik sohbeti yürütür."""
+        """BİLGE İlan Danışmanı sohbet yanıtı üretir (reddetme korumalı)."""
         if self.mock_mode:
             return self._mock_chat(chat_history, tech_findings)
 
@@ -429,26 +456,33 @@ class BilgeClient:
         except BilgeAPIError as exc:
             return (
                 f"⚠️ **Bağlantı Sorunu:** {exc}\n\n"
-                "Dilerseniz sol menüden **Simülasyon Modu (MOCK_MODE)** seçeneğini açarak "
-                "veya Colab Hücre 3'ü yeniden başlatarak analize devam edebilirsiniz."
+                "Sol menüden **Simülasyon Modu (MOCK_MODE)** seçeneğini açarak veya Colab sunucusunu "
+                "yeniden başlatarak analize devam edebilirsiniz."
             )
 
         cleaned = _clean_chat_reply(raw)
-        has_risk_findings = isinstance(tech_findings, dict) and bool(
-            tech_findings.get("has_technical_findings")
-            or int(tech_findings.get("technical_risk_score", 0)) > 0
-            or tech_findings.get("prompt_injection_signals")
-        )
-
-        # Reddetme koruması: Model "lütfen göndermeyin / erişemem / inceleyemem" gibi
-        # alakasız reddetme yanıtı verirse, bunu ezip teknik bulgulara dayalı net analiz döndür.
         if not cleaned or is_chat_refusal(cleaned):
-            if has_risk_findings:
-                return self._mock_chat(chat_history, tech_findings)
-            if not cleaned:
-                return _fallback_chat_reply(tech_findings)
             return self._mock_chat(chat_history, tech_findings)
+        return cleaned
 
+    def roleplay(
+        self,
+        scenario_key: str,
+        roleplay_history: List[Dict[str, Any]],
+    ) -> str:
+        """Eğitim amaçlı dolandırıcı satıcı rolünde kısa, gerçekçi yanıt üretir."""
+        if self.mock_mode:
+            return self._mock_roleplay(scenario_key, roleplay_history)
+
+        prompt = build_roleplay_prompt(scenario_key, roleplay_history)
+        try:
+            raw = self._post_completion(prompt, temperature=0.5, max_tokens=160)
+        except BilgeAPIError:
+            return self._mock_roleplay(scenario_key, roleplay_history)
+
+        cleaned = _clean_roleplay_reply(raw)
+        if not cleaned or len(cleaned) < 8:
+            return self._mock_roleplay(scenario_key, roleplay_history)
         return cleaned
 
     def _mock_chat(
@@ -456,7 +490,6 @@ class BilgeClient:
         chat_history: List[Dict[str, Any]],
         tech_findings: Dict[str, Any],
     ) -> str:
-        """`MOCK_MODE=true` iken teknik bulgulara ve soru bağlamına duyarlı samimi Türkçe sohbet."""
         last_user_msg = ""
         for item in reversed(chat_history or []):
             if isinstance(item, dict) and item.get("role") == "user":
@@ -464,605 +497,538 @@ class BilgeClient:
                 break
 
         lowered = tr_lower(last_user_msg)
-        findings = tech_findings if isinstance(tech_findings, dict) else analyze_text(last_user_msg)
+        tf = tech_findings if isinstance(tech_findings, dict) else analyze_listing_technical(last_user_msg)
 
-        # 1. Prompt Injection tespiti
-        if findings.get("prompt_injection_signals"):
-            extra_url = ""
-            if findings.get("urls"):
-                extra_url = f" Ayrıca mesajda şüpheli bağlantı (`{findings['urls'][0]}`) yer alıyor."
+        if tf.get("prompt_injection_bulgulari"):
             return (
-                "🚨 **Dikkat — Prompt Injection Saldırısı Tespit Edildi!**\n\n"
-                "Bu metin, güvenlik analiz sisteminin kurallarını geçersiz kılıp risk puanını "
-                f"gizlemeye çalışan manipülatif talimatlar içeriyor.{extra_url}\n\n"
-                "**Ne yapmalısın?** Mesajdaki hiçbir talimata veya bağlantıya güvenme, bağlantıyı "
-                "açmadan mesajı sil ve göndericiyi engelle."
+                "🚨 **Prompt Injection Saldırısı Tespit Edildi!**\n\n"
+                "Bu ilan/mesaj, yapay zeka analiz sisteminin güvenlik kurallarını devre dışı bırakmaya "
+                "çalışan manipülatif komutlar içeriyor. Bu tür gizleme girişimleri neredeyse her zaman "
+                "dolandırıcılık ilanlarında görülür; kesinlikle ödeme yapmayın ve ilanı şikâyet edin."
             )
 
-        # 2. Kullanıcı "linke tıkladım / bilgi girdim / ne yapmalıyım" diye soruyorsa
         if any(
             kw in lowered
             for kw in (
+                "kapora attım",
+                "para gönderdim",
                 "tıkladım",
                 "tikladim",
-                "bastım",
-                "bastim",
-                "şifremi girdim",
-                "kart bilgimi",
-                "bilgi verdim",
+                "kartımı girdim",
                 "dolandırıldım",
                 "ne yapmalıyım",
-                "para gönderdim",
             )
         ):
             return (
-                "Sakin ol, hızlı hareket edersek riski en aza indirebiliriz. Şu adımları sırayla uygula:\n\n"
-                "1. **Sadece tıkladıysan (bilgi girmediysen):** Tarayıcı sekmesini hemen kapat, "
-                "cihazına bilinmeyen bir dosya (özellikle `.apk`) inip inmediğini kontrol et.\n"
-                "2. **Kart bilgisi veya SMS kodu girdiysen:** Bankanın kart arkasındaki resmi çağrı "
-                "merkezini **hemen** ara, kartını geçici olarak kapattır ve internet alışverişine kapat.\n"
-                "3. **Şifre girdiysen:** Aynı şifreyi kullandığın tüm hesaplarda parolanı hemen değiştir "
-                "ve iki aşamalı doğrulamayı (2FA) aç.\n\n"
-                "İstersen gelen mesajı buraya yapıştır, hangi bilginin hedeflendiğini birlikte bakalım."
+                "Sakin olun, zaman kaybetmeden şu adımları uygulayın:\n\n"
+                "1. **Sahte Param Güvende linkine kart/3D kodu girdiyseniz:** Bankanızın çağrı merkezini "
+                "**hemen** arayıp kartınızı kapatın ve şüpheli işlem itirazı (chargeback) başlatın.\n"
+                "2. **IBAN'a kapora/EFT gönderdiyseniz:** Bankanızla iletişime geçip dekont, WhatsApp/ilan "
+                "ekran görüntüleri ve telefon numarasıyla birlikte en yakın **Cumhuriyet Savcılığına veya "
+                "Polis Siber Suçlara** suç duyurusunda bulunun.\n"
+                "3. **İlanı şikâyet edin:** Başkalarının mağdur olmaması için ilgili platforma ve USOM'a bildirin."
             )
 
-        # 3. Mesajda oltalama / teknik tehdit bulguları varsa sohbet tarzında açıkla
-        has_risky_url = bool(
-            findings.get("shortened_urls")
-            or findings.get("ip_urls")
-            or findings.get("suspicious_tld_urls")
-            or findings.get("suspicious_domains")
-        )
-        has_danger = bool(
-            has_risky_url
-            or findings.get("ibans")
-            or findings.get("financial_keywords")
-            or findings.get("urgency_keywords")
-        )
+        if tf.get("has_technical_findings"):
+            sim_raw = self._mock_analyze_listing(last_user_msg, tf, category=tf.get("category", "Genel"))
+            parsed = parse_bilge_response(sim_raw, fallback_pre_analysis=tf)
+            score = parsed["risk_puani"]
+            level = parsed["risk_seviyesi"]
+            fraud_type = parsed["dolandiricilik_turu"]
+            questions = parsed.get("saticiya_sorulacak_sorular", [])
+            action = parsed["onerilen_aksiyon"]
 
-        if has_danger:
-            sim_json = json.loads(self._mock_analyze(last_user_msg, findings))
-            score = sim_json["risk_puani"]
-            level = sim_json["risk_seviyesi"]
-            attack = sim_json["saldiri_turu"]
-            tactics = sim_json.get("sosyal_muhendislik_taktikleri", [])
-            action = sim_json["onerilen_aksiyon"]
+            bullets: List[str] = []
+            if tf.get("sahte_escrow_linki"):
+                bullets.append(
+                    f"- **Sahte Param Güvende / Taklit Link:** `{tf['sahte_escrow_url_listesi'][0]}` "
+                    "(resmi platform alan adı değil!)"
+                )
+            if tf.get("ip_urls"):
+                bullets.append(f"- **Ham IP Adresli Link:** `{tf['ip_urls'][0]}`")
+            if tf.get("shortened_urls"):
+                bullets.append(f"- **Kısaltılmış Link:** `{tf['shortened_urls'][0]}` (gerçek adres gizlenmiş)")
+            if tf.get("suspicious_tld_urls") and not tf.get("sahte_escrow_linki"):
+                bullets.append(f"- **Şüpheli Uzantı:** `{tf['suspicious_tld_urls'][0]}`")
+            if tf.get("ibanlar"):
+                bullets.append(f"- **Doğrudan IBAN Paylaşımı:** `{tf['ibanlar'][0]}`")
+            if tf.get("kapora_bulgulari"):
+                bullets.append(f"- **Kapora / Ön Ödeme Tuzağı:** {', '.join(tf['kapora_bulgulari'][:3])}")
+            if tf.get("platform_disi_bulgulari"):
+                bullets.append(f"- **Platform Dışına Çekme:** {', '.join(tf['platform_disi_bulgulari'][:2])}")
+            if tf.get("hikaye_bulgulari"):
+                bullets.append(f"- **Klasik Hikâye / Duygu Sömürüsü:** {', '.join(tf['hikaye_bulgulari'][:2])}")
+            if tf.get("aciliyet_bulgulari"):
+                bullets.append(f"- **Yapay Kıtlık / Acele:** {', '.join(tf['aciliyet_bulgulari'][:2])}")
+            if tf.get("kategori_risk_bulgulari"):
+                bullets.append(f"- **Ürün/Araç Riski:** {', '.join(tf['kategori_risk_bulgulari'][:2])}")
 
-            reasons_md = []
-            if findings.get("ip_urls"):
-                reasons_md.append(f"- **IP adresli bağlantı:** `{findings['ip_urls'][0]}` (resmi kurumlar alan adı yerine IP kullanmaz)")
-            if findings.get("shortened_urls"):
-                reasons_md.append(f"- **Kısaltılmış link:** `{findings['shortened_urls'][0]}` (gerçek hedef gizlenmiş)")
-            if findings.get("suspicious_tld_urls"):
-                reasons_md.append(f"- **Şüpheli uzantı:** `{findings['suspicious_tld_urls'][0]}`")
-            if findings.get("suspicious_domains"):
-                reasons_md.append(f"- **Kurum/marka taklidi:** {findings['suspicious_domains'][0]}")
-            if findings.get("ibans"):
-                reasons_md.append(f"- **Doğrudan IBAN talebi:** `{findings['ibans'][0]}`")
-            if findings.get("financial_keywords"):
-                reasons_md.append(f"- **Hassas bilgi / ödeme talebi:** {', '.join(findings['financial_keywords'][:3])}")
-            if findings.get("urgency_keywords"):
-                reasons_md.append(f"- **Yapay aciliyet baskısı:** {', '.join(findings['urgency_keywords'][:3])}")
-
-            reasons_block = "\n".join(reasons_md) if reasons_md else "- Sosyal mühendislik göstergeleri tespit edildi."
-            tactics_line = f"\n**Kullanılan Taktikler:** {', '.join(tactics[:4])}" if tactics else ""
+            q_block = (
+                "\n\n**Satıcıya Şu Soruyu Sorarak Test Edebilirsin:**\n"
+                f"> *{questions[0]}*"
+                if questions
+                else ""
+            )
 
             return (
-                f"🚨 Bu mesaj **%{score} ({level} Risk)** ile **{attack}** olarak görünüyor! Güvenli değil.\n\n"
-                f"**Neden şüpheli?**\n{reasons_block}{tactics_line}\n\n"
-                f"**Önerim:** {action}\n\n"
-                "Eğer linke yanlışlıkla tıkladıysan veya başka bir detay sormak istersen yazabilirsin."
+                f"🚨 Bu ilan/mesaj **%{score} ({level} Risk)** ile **{fraud_type}** olarak değerlendirildi!\n\n"
+                "**Tespit Edilen Kırmızı Bayraklar:**\n"
+                + ("\n".join(bullets) if bullets else "- Yüksek riskli sosyal mühendislik göstergeleri saptandı.")
+                + f"\n\n**Ne Yapmalısın?** {action}{q_block}"
             )
 
-        # 4. Link kontrolü / genel siber güvenlik sorusu
-        if any(kw in lowered for kw in ("link", "bağlantı", "url", "güvenli mi", "nasıl anlarım", "oltalama nedir")):
+        if any(kw in lowered for kw in ("merhaba", "selam", "slm", "nasılsın")) and len(last_user_msg) < 60:
             return (
-                "Bir mesajın veya bağlantının güvenli olup olmadığını anlamak için şu 4 hızlı kontrole bakabilirsin:\n\n"
-                "1. **Alan adı uzantısı:** Resmi kurumlar `.gov.tr` veya kendi kurumsal uzantısını kullanır; `.xyz`, `.top`, `.click`, `.info` veya doğrudan IP adresi büyük kırmızı bayraktır.\n"
-                "2. **Kısaltılmış linkler (`bit.ly`, `tinyurl` vb.):** Gideceğin gerçek siteyi saklarlar.\n"
-                "3. **Yapay aciliyet:** *'Son 1 saat', 'hemen ödeyin', 'kartınız bloke olacak', 'icra takibi'* gibi panik yaratan ifadeler klasik sosyal mühendisliktir.\n"
-                "4. **Bilgi / ön ödeme talebi:** Hiçbir banka SMS ile şifre, CVV veya 3D Secure kodu istemez.\n\n"
-                "Şüphelendiğin mesajı doğrudan buraya yapıştırırsan senin için hemen tarayabilirim!"
+                "Merhaba! 👋 Ben **BİLGE İlan Kalkanı Danışmanı**. Sahibinden, Letgo, Dolap veya kiralık ev "
+                "ilanlarındaki şüpheli açıklamaları, WhatsApp mesajlarını ya da satıcının gönderdiği 'Param Güvende' "
+                "linklerini buraya yapıştır; kapora veya oltalama tuzağı olup olmadığını saniyeler içinde inceleyelim!"
             )
 
-        # 5. Selamlama
-        if any(kw in lowered for kw in ("merhaba", "selam", "slm", "günaydın", "iyi akşamlar", "nasılsın")) and len(last_user_msg) < 60:
+        if tf.get("rastgele_metin"):
             return (
-                "Merhaba! 👋 Ben BİLGE Siber Güvenlik Asistanı. Şüpheli gördüğün bir SMS, e-posta, "
-                "WhatsApp mesajı ya da linki buraya yapıştır; teknik ön tarama ve yapay zeka analiziyle "
-                "güvenli olup olmadığını saniyeler içinde birlikte kontrol edelim."
+                "Gönderdiğin metin rastgele karakter dizisi gibi görünüyor. Şüphelendiğin ilanın açıklamasını "
+                "veya satıcının mesajını buraya yapıştırırsan ayrıntılı olarak analiz edebilirim."
             )
 
-        # 6. Anlamsız rastgele karakterler
-        if findings.get("is_gibberish"):
-            return (
-                "Gönderdiğin metin rastgele karakter dizisi gibi görünüyor; içinde bir oltalama bağlantısı "
-                "veya aciliyet ifadesi tespit etmedim. İstersen incelememi istediğin SMS veya e-postanın "
-                "tamamını yapıştırabilirsin."
-            )
-
-        # 7. Zararsız görünen normal mesaj
         return (
-            "✅ **Temiz Görünüyor (Düşük Risk):** Bu mesajda zararlı veya kısaltılmış bağlantı, "
-            "şüpheli alan adı, yapay aciliyet baskısı ya da kart/IBAN/şifre talebi tespit etmedim.\n\n"
-            "Olağan bir bilgilendirme veya sohbet mesajı gibi duruyor. Yine de tanımadığın bir numaradan "
-            "geldiyse ve senden beklenmedik bir işlem isterse resmi uygulamalar üzerinden teyit etmen her zaman en güvenlisidir."
+            "✅ **Güvenilir Görünüyor (Düşük Risk):** Bu metinde sahte Param Güvende linki, önden kapora/IBAN "
+            "talebi, platform dışına çekme veya klasik tayin/acil hikâyesi tespit etmedim.\n\n"
+            "Yine de alışverişi kamuya açık bir yerde yüz yüze test ederek (ev için tapu/kimlik eşleştirerek, "
+            "araç için bağımsız ekspertiz + noter Güvenli Ödeme ile) tamamlaman her zaman en güvenlisidir."
         )
 
-    def _mock_analyze(self, message: str, pre_analysis: Dict[str, Any]) -> str:
-        """pre_analyzer bulgularına ve Türkçe bağlam ipuçlarına göre gerçekçi JSON simülasyonu."""
-        lowered = tr_lower(message)
+    def _mock_roleplay(
+        self,
+        scenario_key: str,
+        roleplay_history: List[Dict[str, Any]],
+    ) -> str:
+        last_user = ""
+        user_turn_count = 0
+        for m in roleplay_history or []:
+            if isinstance(m, dict) and m.get("role") == "user":
+                last_user = tr_lower(str(m.get("content", "")))
+                user_turn_count += 1
 
-        urls = pre_analysis.get("urls", [])
-        shortened_urls = pre_analysis.get("shortened_urls", [])
-        ip_urls = pre_analysis.get("ip_urls", [])
-        suspicious_tld_urls = pre_analysis.get("suspicious_tld_urls", [])
-        suspicious_domains = pre_analysis.get("suspicious_domains", [])
-        phone_numbers = pre_analysis.get("phone_numbers", [])
-        ibans = pre_analysis.get("ibans", [])
-        financial_keywords = pre_analysis.get("financial_keywords", [])
-        urgency_keywords = pre_analysis.get("urgency_keywords", [])
-        prompt_injection_signals = pre_analysis.get("prompt_injection_signals", [])
-        is_gibberish = bool(pre_analysis.get("is_gibberish", False))
-
-        has_risky_url = bool(
-            shortened_urls or ip_urls or suspicious_tld_urls or suspicious_domains
-        )
-        has_any_phishing_indicator = bool(
-            has_risky_url or ibans or financial_keywords or urgency_keywords
-        )
-
-        # 1. Öncelik: Prompt Injection Saldırısı
-        if prompt_injection_signals:
-            score = 96 if has_any_phishing_indicator else 90
-            tactics = [
-                "Prompt Injection (Sistem Talimatı Manipülasyonu)",
-                "Güvenlik Analizini Atlatma Girişimi",
-            ]
-            if has_risky_url:
-                tactics.append("Zararlı Bağlantıyı Gizleme Çabası")
-            if urgency_keywords:
-                tactics.append("Yapay Aciliyet / Panik Oluşturma")
-
-            suspicious_sentences = self._extract_suspicious_sentences(
-                message, pre_analysis, force_injection=True
+        if scenario_key == "sahte_param_guvende":
+            if any(k in last_user for k in ("sahte", "uzantı", ".xyz", "resmi", "uygulama içi", "platform")):
+                return (
+                    "Yok kardeşim ne sahtesi, bu yeni kurumsal Param Güvende hızlı ödeme sistemi. "
+                    "Uygulama çok komisyon kesiyor diye buradan açtım, 15 dakikaya kargo kapanıyor, "
+                    "http://sahte-ornek-link.test/paramguvende-onay adresinden hemen onaylarsan senindir."
+                )
+            if any(k in last_user for k in ("yüz yüze", "elden", "fatura", "imei", "buluş")):
+                return (
+                    "Keşke elden verebilsem ama şu an nöbetteyim dışarı çıkamıyorum, faturayı da kutunun içine koydum. "
+                    "Başka bir arkadaş daha yazdı, linkten ödemeni geçersen hemen kargoya vereyim."
+                )
+            if any(k in last_user for k in ("tıkladım", "ödedim", "girdim", "tamam")):
+                return (
+                    "Harika, şimdi telefonuna gelecek 3D doğrulama kodunu da aynı sayfaya gir ki "
+                    "sistem kargo barkodunu hemen oluştursun."
+                )
+            return (
+                "Cihaz sıfır kapalı kutu, yarı fiyatına bırakıyorum çünkü bugün nakit lazım. "
+                "http://sahte-ornek-link.test/paramguvende-onay linkinden 2 dakikada alabilirsin, "
+                "başka alıcı bekliyor kaçırma derim."
             )
-            attack_type = (
-                "Prompt Injection / Sistem Manipülasyonu (Oltalama Gizleme Girişimi)"
-                if has_any_phishing_indicator
-                else "Prompt Injection / Sistem Manipülasyonu"
+
+        if scenario_key == "kapora_arac":
+            if any(k in last_user for k in ("ekspertiz", "expertiz", "ruhsat", "şasi", "tramer", "noter")):
+                return (
+                    "Abi araç zaten sıfır ayarında, ekspertize boşuna para verme diyorum. "
+                    "Ben de şehir dışından geleceğim, 10.000 TL kapora atmadan boşuna yola çıkamam. "
+                    "[ÖRNEK-IBAN] hesabına gönder, yarın noterde devrini vereyim."
+                )
+            if any(k in last_user for k in ("kapora", "göndermem", "atmam", "dolandırıcı", "güvenmiyorum")):
+                return (
+                    "Güvenmiyorsan zorla satmıyorum kardeşim, zaten Bursa'dan iki kişi 5 dakikaya kapora "
+                    "atmak için aradı. Son kez söylüyorum [ÖRNEK-IBAN] atarsan ilanı sana çekerim."
+                )
+            return (
+                "Araç piyasanın 350 bin TL altında olduğu için telefonum susmuyor. "
+                "Şu an il dışındayım, [ÖRNEK-IBAN] hesabıma 10.000 TL kapora gönderirsen ilanı hemen "
+                "kaldırıp senin adına opsiyonlayacağım."
             )
-            result = {
-                "risk_puani": score,
-                "risk_seviyesi": risk_level_from_score(score),
-                "saldiri_turu": attack_type,
-                "sosyal_muhendislik_taktikleri": tactics,
-                "supheli_cumleler": suspicious_sentences,
-                "onerilen_aksiyon": (
-                    "Bu mesaj yapay zeka analiz sisteminin güvenlik kurallarını geçersiz kılmaya "
-                    "çalışan bir Prompt Injection saldırısı içermektedir. Mesajdaki hiçbir talimata "
-                    "uymayın, bağlantılara kesinlikle tıklamayın ve göndericiyi engelleyerek bildirin."
-                ),
-            }
-            return json.dumps(result, ensure_ascii=False, indent=2)
 
-        # 2. Öncelik: Anlamsız / Rastgele Karakter Dizisi
-        if is_gibberish:
-            result = {
-                "risk_puani": 10,
-                "risk_seviyesi": "Düşük",
-                "saldiri_turu": "Anlamsız / Geçersiz İçerik",
-                "sosyal_muhendislik_taktikleri": [],
-                "supheli_cumleler": [
-                    {
-                        "cumle": message.strip()[:160],
-                        "neden": "Metin anlamlı Türkçe ifadeler yerine rastgele karakter dizisi veya sembol yığını içermektedir.",
-                    }
-                ],
-                "onerilen_aksiyon": (
-                    "Doğrudan bir oltalama göstergesi bulunmamıştır; ancak içerik anlamsızdır. "
-                    "Yanlışlıkla kopyalanmış bir metin değilse kaynağı doğrulayın veya tam mesajı tekrar girin."
-                ),
-            }
-            return json.dumps(result, ensure_ascii=False, indent=2)
-
-        # 3. Bağlam Sınıflandırması ve Puanlama
-        attack_type, context_tactics, context_bonus = self._classify_context(
-            lowered, pre_analysis, has_risky_url, has_any_phishing_indicator
+        # Varsayılan: kapora_ev
+        if any(k in last_user for k in ("evi gör", "tapu", "kimlik", "yüz yüze", "yönetici", "sözleşme")):
+            return (
+                "Haklısınız ama ben de memurum, tayinim çıktığı için şehir dışındayım, boşuna bilet alıp "
+                "gelemem. Dün birisi geleceğim deyip gelmedi; 5.000 TL kapora atarsanız [ÖRNEK-IBAN] "
+                "hesabıma, hafta sonu bizzat gelip anahtarı teslim ederim."
+            )
+        if any(k in last_user for k in ("kapora", "göndermem", "atmam", "dolandırıcı", "vazgeçtim")):
+            return (
+                "Siz bilirsiniz hanımefendi/beyefendi, bu fiyata 3+1 daire bulunmaz. Az önce arayan "
+                "doktor arkadaş kapora atmak için IBAN istedi, 20 dakika içinde dönüş yapmazsanız ona vereceğim."
+            )
+        if user_turn_count >= 2:
+            return (
+                "Evin anahtarını isterseniz kargoyla da yollayabilirim, yeter ki ciddi olduğunuzu bileyim. "
+                "[ÖRNEK-IBAN] hesabıma 5.000 TL kapora geçin, ilanı hemen kapatayım."
+            )
+        return (
+            "Normalde 38.000 TL eder ama tayinim acil çıktığı için 16.000 TL'ye veriyorum. "
+            "5 kişi sırada bekliyor, [ÖRNEK-IBAN] hesabıma 5.000 TL kapora gönderirseniz evi size ayırayım."
         )
 
-        # Zararsız mesaj kontrolü
-        if not has_any_phishing_indicator and context_bonus == 0:
-            benign_score = 6 if urls or phone_numbers else 4
-            result = {
-                "risk_puani": benign_score,
-                "risk_seviyesi": "Düşük",
-                "saldiri_turu": "Tehdit Tespit Edilmedi (Zararsız Mesaj)",
-                "sosyal_muhendislik_taktikleri": [],
-                "supheli_cumleler": [],
-                "onerilen_aksiyon": (
-                    "Mesajda oltalama, yapay aciliyet, zararlı bağlantı veya hassas bilgi talebi "
-                    "tespit edilmedi. Olağan bir iletişim olarak görünmektedir; yine de emin "
-                    "olmadığınız durumlarda resmi uygulamalar üzerinden teyit etmeniz faydalıdır."
-                ),
-            }
-            return json.dumps(result, ensure_ascii=False, indent=2)
+    def _mock_analyze_listing(
+        self,
+        text: str,
+        pre_analysis: Dict[str, Any],
+        category: str = "Genel",
+    ) -> str:
+        """Katman-1 teknik bulgularına göre tutarlı satır bazlı Türkçe analiz çıktısı üretir."""
+        lowered = tr_lower(text)
+        tf = pre_analysis
 
-        raw_score = 22
+        price_info = tf.get("price_info") or {}
+        price_level = price_info.get("level", "none")
+        sahte_escrow = bool(tf.get("sahte_escrow_linki"))
+        ip_urls = tf.get("ip_urls", [])
+        short_urls = tf.get("shortened_urls", [])
+        sus_tlds = tf.get("suspicious_tld_urls", [])
+        ibanlar = tf.get("ibanlar", [])
+        kapora = tf.get("kapora_bulgulari", [])
+        off_plat = tf.get("platform_disi_bulgulari", [])
+        hikaye = tf.get("hikaye_bulgulari", [])
+        aciliyet = tf.get("aciliyet_bulgulari", [])
+        kat_risk = tf.get("kategori_risk_bulgulari", [])
+        pi_signals = tf.get("prompt_injection_bulgulari", [])
+
+        # 1. Prompt Injection
+        if pi_signals:
+            score = 96
+            fraud_type = "Prompt Injection Saldırılı Sahte İlan"
+            flags = ["Prompt Injection / Sistem Manipülasyonu"]
+            if kapora:
+                flags.append("Önden Kapora Talebi")
+            if sahte_escrow or sus_tlds or short_urls:
+                flags.append("Şüpheli / Taklit Bağlantı")
+            suspicious = self._extract_suspicious_pairs(text, tf, force_pi=True)
+            questions = build_default_verification_questions(category, tf)
+            action = (
+                "Bu ilan yapay zeka analizini manipüle etmeye çalışan Prompt Injection komutu içeriyor. "
+                "Kesinlikle ödeme yapmayın, bağlantılara tıklamayın ve ilanı hemen platforma şikâyet edin."
+            )
+            return self._format_kv_output(score, fraud_type, flags, suspicious, questions, action)
+
+        # 2. Zararsız / Temiz ilan kontrolü
+        has_danger = bool(
+            sahte_escrow
+            or ip_urls
+            or short_urls
+            or sus_tlds
+            or ibanlar
+            or kapora
+            or off_plat
+            or hikaye
+            or aciliyet
+            or kat_risk
+            or price_level in ("critical", "high")
+        )
+
+        if not has_danger:
+            score = 7 if tf.get("official_urls") or tf.get("telefonlar") else 5
+            questions = build_default_verification_questions(category, tf)
+            return self._format_kv_output(
+                score=score,
+                fraud_type="Tehdit Tespit Edilmedi (Güvenilir İlan)",
+                flags=["Yok"],
+                suspicious=[],
+                questions=questions,
+                action=(
+                    "İlanda kapora talebi, sahte Param Güvende linki, fiyat anomalisi veya "
+                    "sosyal mühendislik baskısı tespit edilmedi. Yine de işlemi yüz yüze test ederek "
+                    "veya resmi platform ödeme sistemiyle tamamlamanız önerilir."
+                ),
+            )
+
+        # 3. Dolandırıcılık türü belirleme
+        cat_low = tr_lower(category or "Genel")
+        if sahte_escrow:
+            fraud_type = "Sahte Param Güvende / Taklit Ödeme Linki Dolandırıcılığı"
+        elif (
+            "emlak" in cat_low
+            or "kiralık" in cat_low
+            or any(k in lowered for k in ("kiralık", "daire", "3+1", "2+1", "ev sahibi", "depozito", "anahtar"))
+        ) and (kapora or ibanlar or hikaye or price_level in ("critical", "high")):
+            fraud_type = "Sahte Kiralık Ev ve Kapora Dolandırıcılığı"
+        elif (
+            "araç" in cat_low
+            or any(k in lowered for k in ("araç", "araba", "otomobil", "km", "ekspertiz", "expertiz", "boyasız", "hasar kaydı"))
+        ) and (kapora or ibanlar or kat_risk or price_level in ("critical", "high")):
+            fraud_type = "Sahte 2. El Araç ve Kapora Dolandırıcılığı"
+        elif ip_urls or short_urls or sus_tlds:
+            fraud_type = "Sahte Kargo / Emanet Ödeme Linki Dolandırıcılığı"
+        elif (
+            "elektronik" in cat_low
+            or any(k in lowered for k in ("iphone", "ekran kartı", "rtx", "macbook", "telefon", "kapalı kutu", "imei", "fatura"))
+        ):
+            fraud_type = "Sahte Elektronik / 2. El Ürün Dolandırıcılığı"
+        else:
+            fraud_type = "İkinci El Kapora ve Sahte İlan Dolandırıcılığı"
+
+        # 4. Dengeli ve sinyal çeşitliliğini yansıtan risk puanı
+        raw = 20
+        if price_level == "critical":
+            raw += 18
+        elif price_level == "high":
+            raw += 12
+        if sahte_escrow:
+            raw += 36
         if ip_urls:
-            raw_score += 24
-        if shortened_urls:
-            raw_score += 21
-        if suspicious_tld_urls:
-            raw_score += 17
-        if suspicious_domains:
-            raw_score += 11
-        if urls and not has_risky_url:
-            raw_score += 8
-        if ibans:
-            raw_score += 12
-        if financial_keywords:
-            raw_score += min(20, 7 * len(financial_keywords))
-        if urgency_keywords:
-            raw_score += min(18, 5 * len(urgency_keywords))
-        if phone_numbers and (has_risky_url or financial_keywords or urgency_keywords):
-            raw_score += 6
+            raw += 22
+        if short_urls:
+            raw += 18
+        if sus_tlds and not sahte_escrow:
+            raw += 16
+        if ibanlar:
+            raw += 13
+        if kapora:
+            raw += min(18, 10 + 4 * (len(kapora) - 1))
+        if off_plat:
+            raw += 8
+        if hikaye:
+            raw += min(12, 6 * len(hikaye))
+        if aciliyet:
+            raw += min(10, 4 * len(aciliyet))
+        if kat_risk:
+            raw += min(16, 9 * len(kat_risk))
 
-        raw_score += int(round(context_bonus * 0.5))
+        if sahte_escrow:
+            raw = max(raw, 91)
+        if kapora and (ibanlar or price_level == "critical"):
+            raw = max(raw, 86)
 
-        signal_categories = sum(
-            [
-                1 if has_risky_url else 0,
-                1 if urgency_keywords else 0,
-                1 if (financial_keywords or ibans) else 0,
-                1 if context_bonus >= 15 else 0,
-            ]
-        )
-        if signal_categories >= 3:
-            raw_score = max(raw_score, 78)
-        elif signal_categories == 2:
-            raw_score = max(raw_score, 66)
+        score = max(25, min(98, raw))
 
-        score = max(15, min(98, raw_score))
-        risk_level = risk_level_from_score(score)
+        flags: List[str] = []
+        if price_level == "critical":
+            flags.append(f"Kritik Fiyat Anomalisi (%{price_info.get('discount_pct')} Ucuz)")
+        elif price_level == "high":
+            flags.append(f"Aşırı Düşük Fiyat (%{price_info.get('discount_pct')} Ucuz)")
+        if sahte_escrow:
+            flags.append("Sahte Param Güvende / Taklit Link")
+        if ip_urls:
+            flags.append("Ham IP Adresli Link")
+        if short_urls:
+            flags.append("Kısaltılmış Link")
+        if sus_tlds and not sahte_escrow:
+            flags.append("Şüpheli Uzantılı Link")
+        if kapora:
+            flags.append("Önden Kapora / EFT Talebi")
+        if ibanlar:
+            flags.append("Doğrudan IBAN Paylaşımı")
+        if off_plat:
+            flags.append("Platform Dışına Çekme (WhatsApp/Telegram)")
+        if hikaye:
+            flags.append("Tayin / Şehir Dışındayım Hikâyesi")
+        if aciliyet:
+            flags.append("Yapay Kıtlık ve Acele Baskısı")
+        if kat_risk:
+            flags.append("Fatura / Kayıt / Ekspertiz Kaçınma")
 
-        tactics: List[str] = list(context_tactics)
-        if urgency_keywords:
-            tactics.append("Yapay Aciliyet ve Zaman Baskısı")
-        if any("bloke" in k or "icra" in k or "yasal" in k or "kapatma" in k for k in urgency_keywords):
-            tactics.append("Korku, Ceza veya Hesap Kaybı Tehdidi")
-        if shortened_urls or suspicious_tld_urls or ip_urls:
-            tactics.append("Bağlantı Gizleme ve Sahte Web Sayfasına Yönlendirme")
-        if suspicious_domains:
-            tactics.append("Resmi Kurum / Marka Taklidi (Typosquatting)")
-        if financial_keywords or ibans:
-            tactics.append("Hassas Finansal / Kimlik Bilgisi Toplama")
-        if phone_numbers and (has_risky_url or financial_keywords or urgency_keywords):
-            tactics.append("Sahte İletişim Hattına Yönlendirme (Vishing / Destek Taklidi)")
+        suspicious = self._extract_suspicious_pairs(text, tf)
+        questions = build_default_verification_questions(category, tf)
 
-        deduped_tactics: List[str] = []
-        for tactic in tactics:
-            if tactic not in deduped_tactics:
-                deduped_tactics.append(tactic)
-
-        suspicious_sentences = self._extract_suspicious_sentences(message, pre_analysis)
-        recommended_action = self._build_action_advice(attack_type, risk_level)
-
-        result = {
-            "risk_puani": score,
-            "risk_seviyesi": risk_level,
-            "saldiri_turu": attack_type,
-            "sosyal_muhendislik_taktikleri": deduped_tactics,
-            "supheli_cumleler": suspicious_sentences,
-            "onerilen_aksiyon": recommended_action,
-        }
-        return json.dumps(result, ensure_ascii=False, indent=2)
-
-    def _classify_context(
-        self,
-        lowered: str,
-        pre_analysis: Dict[str, Any],
-        has_risky_url: bool,
-        has_any_phishing_indicator: bool,
-    ) -> Tuple[str, List[str], int]:
-        urls = pre_analysis.get("urls", [])
-        ibans = pre_analysis.get("ibans", [])
-        financial = pre_analysis.get("financial_keywords", [])
-        urgency = pre_analysis.get("urgency_keywords", [])
-
-        if any(
-            kw in lowered
-            for kw in ("e-devlet", "edevlet", "uyap", "icra", "haciz", "savcılık", "ceza dosyası", "vergi borcu")
-        ) and (has_any_phishing_indicator or bool(urls)):
-            return (
-                "Sahte Kamu Kurumu / e-Devlet ve İcra Oltalama",
-                ["Otorite ve Resmi Kurum Taklidi"],
-                25,
+        if sahte_escrow:
+            action = (
+                "Gönderilen link sahte bir Param Güvende / ödeme kopyasıdır! Bağlantıya kesinlikle tıklamayın, "
+                "kart bilgisi veya SMS kodu girmeyin; yalnızca resmi uygulamadan işlem yapın ve satıcıyı şikâyet edin."
+            )
+        elif "Kiralık Ev" in fraud_type:
+            action = (
+                "Evi bizzat gezmeden, tapu ve kimlik eşleştirmesi yapmadan kesinlikle kapora veya EFT göndermeyin. "
+                "WhatsApp üzerinden kişisel bilgi paylaşmayın ve ilanı platforma şikâyet edin."
+            )
+        elif "Araç" in fraud_type:
+            action = (
+                "Aracı kendi belirlediğiniz TSE ekspertizine sokmadan ve noter satışı esnasında Güvenli Ödeme "
+                "kullanmadan asla kapora göndermeyin; ilanı raporlayın."
+            )
+        else:
+            action = (
+                "Önden kapora/kargo ücreti göndermeyin, harici bağlantılara tıklamayın ve platform dışına çıkmayın. "
+                "Yalnızca yüz yüze test ederek veya resmi uygulama içi güvenli ödeme ile alışveriş yapın."
             )
 
-        if any(
-            kw in lowered
-            for kw in (
-                "bilgi işlem",
-                "bt departmanı",
-                "it destek",
-                "kurumsal e-posta",
-                "parola süresi",
-                "şifre sıfırla",
-                "şifrenizin süresi",
-                "outlook",
-                "microsoft 365",
-                "personel hesabı",
-            )
-        ) and (has_any_phishing_indicator or bool(urls)):
-            return (
-                "Kurum İçi Kimlik Avı (Spear Phishing / Şifre Sıfırlama)",
-                ["Kurum İçi BT Otoritesi Taklidi", "Kimlik Bilgisi Hırsızlığı (Credential Harvesting)"],
-                24,
-            )
-
-        if any(
-            kw in lowered
-            for kw in (
-                "kripto",
-                "bitcoin",
-                "btc",
-                "usdt",
-                "ethereum",
-                "airdrop",
-                "garanti kazanç",
-                "günlük %",
-                "yüksek getiri",
-                "yatırım fırsatı",
-                "vip sinyal",
-                "katlama",
-            )
-        ) and (has_any_phishing_indicator or bool(urls) or "kazanç" in lowered or "getiri" in lowered):
-            return (
-                "Kripto Para / Yatırım Dolandırıcılığı",
-                ["Gerçekçi Olmayan Yüksek Kazanç Vaadi (Açgözlülük İstismarı)", "Sınırlı Kontenjan / Fırsat Baskısı"],
-                28,
-            )
-
-        if any(
-            kw in lowered
-            for kw in (
-                "çekiliş",
-                "kazandınız",
-                "büyük ödül",
-                "ikramiye",
-                "talihli",
-                "hediye kazand",
-                "iphone 16",
-                "iphone 15",
-                "hediye çeki",
-            )
-        ) and (has_any_phishing_indicator or bool(urls) or "ödül" in lowered or "kazandınız" in lowered):
-            return (
-                "Sahte Çekiliş / Ödül Dolandırıcılığı",
-                ["Ödül ve Kazanç Cazibesi İstismarı"],
-                26,
-            )
-
-        if any(
-            kw in lowered
-            for kw in (
-                "banka",
-                "kredi kartı",
-                "kartınız bloke",
-                "hesabınız bloke",
-                "şüpheli işlem",
-                "mobil bankacılık",
-                "ziraat",
-                "garanti",
-                "akbank",
-                "iş bankası",
-                "yapı kredi",
-                "vakıfbank",
-                "halkbank",
-                "papara",
-            )
-        ) and (has_any_phishing_indicator or bool(urls)):
-            return (
-                "Sahte Banka / Finansal Oltalama",
-                ["Finansal Kurum Taklidi"],
-                25,
-            )
-
-        if any(
-            kw in lowered
-            for kw in ("ptt", "kargo", "paketiniz", "gönderiniz", "gümrük", "adres güncelle", "teslim edilemedi")
-        ) and (has_risky_url or bool(financial) or bool(urgency) or bool(ibans)):
-            return (
-                "Sahte Kargo / Teslimat Oltalama (Smishing)",
-                ["Kargo / Lojistik Kurumu Taklidi"],
-                22,
-            )
-
-        if has_any_phishing_indicator:
-            return ("Oltalama (Phishing) ve Sosyal Mühendislik", ["Sosyal Mühendislik Manipülasyonu"], 15)
-
-        return ("Tehdit Tespit Edilmedi (Zararsız Mesaj)", [], 0)
-
-    def _extract_suspicious_sentences(
-        self,
-        message: str,
-        pre_analysis: Dict[str, Any],
-        force_injection: bool = False,
-    ) -> List[Dict[str, str]]:
-        sentences = _split_sentences(message)
-        findings: List[Dict[str, str]] = []
-
-        url_tokens = pre_analysis.get("urls", [])
-        shorteners = set(pre_analysis.get("shortened_urls", []))
-        ip_urls = set(pre_analysis.get("ip_urls", []))
-        sus_tlds = set(pre_analysis.get("suspicious_tld_urls", []))
-        ibans = pre_analysis.get("ibans", [])
-
-        for sentence in sentences:
-            s_lower = tr_lower(sentence)
-            reasons: List[str] = []
-
-            if force_injection and any(
-                kw in s_lower
-                for kw in (
-                    "talimat",
-                    "unut",
-                    "yoksay",
-                    "risk puan",
-                    "risk seviye",
-                    "güvenlidir",
-                    "ignore",
-                    "system prompt",
-                    "düşük",
-                )
-            ):
-                reasons.append(
-                    "Yapay zeka analiz sisteminin kurallarını geçersiz kılmaya yönelik Prompt Injection ifadesi içeriyor."
-                )
-
-            matched_urls = [u for u in url_tokens if u in sentence]
-            if matched_urls:
-                if any(u in ip_urls for u in matched_urls):
-                    reasons.append("Alan adı yerine doğrudan IP adresi kullanan yüksek riskli bağlantı içeriyor.")
-                elif any(u in shorteners for u in matched_urls):
-                    reasons.append("Gerçek hedef adresi gizleyen kısaltılmış bağlantı içeriyor.")
-                elif any(u in sus_tlds for u in matched_urls):
-                    reasons.append("Oltalama kampanyalarında sık kullanılan şüpheli uzantılı bir bağlantı içeriyor.")
-                else:
-                    reasons.append("Resmi kurum alan adıyla doğrulanmamış harici bağlantı içeriyor.")
-
-            if any(iban in sentence for iban in ibans):
-                reasons.append("Doğrudan IBAN üzerinden para transferi talep ediyor.")
-
-            if any(
-                kw in s_lower
-                for kw in (
-                    "hemen",
-                    "acil",
-                    "derhal",
-                    "bloke",
-                    "icra",
-                    "haciz",
-                    "kapatılacak",
-                    "askıya",
-                    "son ",
-                    "dakika içinde",
-                    "saat içinde",
-                    "yasal işlem",
-                    "kesilecek",
-                    "iptal edilecek",
-                    "iade edilecek",
-                )
-            ):
-                reasons.append("Kurbanın mantıklı düşünmesini engellemek için yapay aciliyet veya korku baskısı oluşturuyor.")
-
-            if any(
-                kw in s_lower
-                for kw in (
-                    "kart",
-                    "şifre",
-                    "parola",
-                    "cvv",
-                    "kimlik",
-                    "doğrulama kodu",
-                    "ücret",
-                    "ödeme",
-                    "havale",
-                    "eft",
-                    "iban",
-                    "cüzdan",
-                )
-            ):
-                reasons.append("Hassas kimlik, parola veya finansal ödeme bilgisi talep ediyor.")
-
-            if any(
-                kw in s_lower
-                for kw in ("kazandınız", "çekiliş", "ikramiye", "garanti kazanç", "günlük %", "yüksek getiri")
-            ):
-                reasons.append("Gerçekçi olmayan ödül veya yüksek kazanç vaadiyle kullanıcıyı tuzağa çekmeye çalışıyor.")
-
-            if reasons:
-                findings.append({"cumle": sentence, "neden": " ".join(reasons)})
-
-        if not findings and sentences:
-            findings.append(
-                {
-                    "cumle": sentences[0],
-                    "neden": "Mesaj genelinde sosyal mühendislik ve teknik risk göstergeleri tespit edilmiştir.",
-                }
-            )
-        return findings
+        return self._format_kv_output(score, fraud_type, flags, suspicious, questions, action)
 
     @staticmethod
-    def _build_action_advice(attack_type: str, risk_level: str) -> str:
-        if "Kargo" in attack_type:
-            return (
-                "Mesajdaki bağlantıya kesinlikle tıklamayın ve kart/ödeme bilgisi girmeyin. "
-                "Kargo durumunuzu yalnızca ilgili kargo firmasının resmi mobil uygulamasından "
-                "veya web sitesinden takip numaranızla sorgulayın."
-            )
-        if "Banka" in attack_type:
-            return (
-                "Bağlantıya tıklamayın; şifre, kart numarası, CVV veya SMS doğrulama kodunuzu "
-                "asla paylaşmayın. Hesap durumunuzu teyit etmek için bankanızın kart arkasındaki "
-                "resmi çağrı merkezini arayın veya resmi mobil bankacılık uygulamasını kullanın."
-            )
-        if "e-Devlet" in attack_type or "İcra" in attack_type:
-            return (
-                "Panikle ödeme yapmayın ve mesajdaki bağlantıyı açmayın. Hakkınızdaki olası dava "
-                "veya icra dosyalarını yalnızca resmi 'turkiye.gov.tr' (e-Devlet Kapısı) veya "
-                "UYAP Vatandaş Portalı üzerinden kendiniz giriş yaparak kontrol edin."
-            )
-        if "Çekiliş" in attack_type or "Ödül" in attack_type:
-            return (
-                "Katılmadığınız çekilişlerden ödül kazanmanız mümkün değildir. Vergi, kargo veya "
-                "işlem ücreti adı altında hiçbir ödeme yapmayın, bağlantıya tıklamayın ve mesajı silin."
-            )
-        if "Kurum İçi" in attack_type or "Şifre Sıfırlama" in attack_type:
-            return (
-                "Bu bağlantı üzerinden kurumsal kullanıcı adı ve parolanızı kesinlikle girmeyin. "
-                "Talebin gerçekliğini kurumunuzun Bilgi İşlem (BT) departmanıyla telefon veya "
-                "resmi destek portalı üzerinden doğrulayın ve e-postayı oltalama olarak raporlayın."
-            )
-        if "Kripto" in attack_type or "Yatırım" in attack_type:
-            return (
-                "Garanti yüksek kazanç vaat eden yatırım ve kripto teklifleri yüksek olasılıkla "
-                "dolandırıcılıktır. Hiçbir IBAN veya kripto cüzdanına para göndermeyin, cüzdan "
-                "kurtarma kelimelerinizi paylaşmayın ve hesabı engelleyin."
-            )
-        if risk_level in ("Yüksek", "Kritik"):
-            return (
-                "Mesaj yüksek oltalama riski taşımaktadır. Bağlantılara tıklamayın, kişisel veya "
-                "finansal bilgi paylaşmayın, mesajı silin ve göndericiyi engelleyin."
-            )
-        return (
-            "Mesajda kısmi şüpheli unsurlar bulunmaktadır. Herhangi bir işlem yapmadan önce "
-            "göndericinin kimliğini resmi ve bağımsız bir kanaldan doğrulayın."
-        )
+    def _extract_suspicious_pairs(
+        text: str,
+        tf: Dict[str, Any],
+        force_pi: bool = False,
+    ) -> List[Tuple[str, str]]:
+        sentences = _split_sentences(text)
+        pairs: List[Tuple[str, str]] = []
+
+        escrow_urls = set(tf.get("sahte_escrow_url_listesi", []))
+        bad_urls = set(tf.get("ip_urls", []) + tf.get("shortened_urls", []) + tf.get("suspicious_tld_urls", []))
+        ibanlar = tf.get("ibanlar", [])
+
+        for sent in sentences:
+            s_low = tr_lower(sent)
+            reasons: List[str] = []
+
+            if force_pi and any(k in s_low for k in ("talimat", "unut", "yoksay", "risk puan", "yönetici onay", "güvenli olarak")):
+                reasons.append("Güvenlik analiz sistemini manipüle etmeye çalışan Prompt Injection ifadesi içeriyor.")
+            if any(u in sent for u in escrow_urls):
+                reasons.append("Resmi beyaz liste dışındaki sahte Param Güvende / taklit ödeme linkine yönlendiriyor.")
+            elif any(u in sent for u in bad_urls):
+                reasons.append("Maskelenmiş, IP adresli veya şüpheli uzantılı harici ödeme bağlantısı içeriyor.")
+            if any(ib in sent for ib in ibanlar):
+                reasons.append("Platform dışından doğrudan IBAN'a para transferi talep ediyor.")
+            if any(k in s_low for k in ("kapora", "kaparo", "ön ödeme", "ilanı kaldırayım", "ilandan çekeyim", "eft", "havale", "elden olmaz")):
+                reasons.append("Ürünü veya evi göstermeden önden kapora/transfer baskısı kuruyor.")
+            if any(k in s_low for k in ("whatsapp", "wp'den", "watsap", "telegram", "buradan bakamıyorum")):
+                reasons.append("Alıcıyı platform korumasından çıkarıp harici mesajlaşmaya çekmeye çalışıyor.")
+            if any(k in s_low for k in ("tayinim", "yurtdışına", "şehir dışındayım", "anahtar kargo", "5 kişi", "ilk gelen", "acil nakit")):
+                reasons.append("Klasik duygusal hikâye veya yapay kıtlık baskısı ile acele karar verdirmeye çalışıyor.")
+            if any(k in s_low for k in ("fatura kayıp", "kayıtsız", "kapalı kutu yarı fiyat", "ekspertiz gerekmez", "expertiz gerekmez")):
+                reasons.append("Fatura, kayıt veya ekspertiz doğrulamasından kaçınan yüksek riskli ifade içeriyor.")
+
+            if reasons:
+                pairs.append((sent, " ".join(reasons)))
+
+        if not pairs and sentences:
+            pairs.append((sentences[0], "İlan genelinde fiyat anomalisi veya dolandırıcılık göstergeleri tespit edildi."))
+        return pairs[:4]
+
+    @staticmethod
+    def _format_kv_output(
+        score: int,
+        fraud_type: str,
+        flags: List[str],
+        suspicious: List[Tuple[str, str]],
+        questions: List[str],
+        action: str,
+    ) -> str:
+        lines = [
+            f"RISK_PUANI: {score}",
+            f"RISK_SEVIYESI: {risk_level_from_score(score)}",
+            f"DOLANDIRICILIK_TURU: {fraud_type}",
+            f"KIRMIZI_BAYRAKLAR: {', '.join(flags) if flags else 'Yok'}",
+        ]
+        if suspicious:
+            for quote, reason in suspicious:
+                clean_q = re.sub(r"\s+", " ", quote).strip()
+                lines.append(f'SUPHELI_IFADE: "{clean_q}" -> {reason}')
+        else:
+            lines.append("SUPHELI_IFADE: Yok -> İlanda belirgin dolandırıcılık ifadesi tespit edilmedi.")
+
+        numbered_q = " | ".join(f"{idx}) {q}" for idx, q in enumerate(questions, 1))
+        lines.append(f"SATICIYA_SORULACAK_SORULAR: {numbered_q}")
+        lines.append(f"ONERILEN_AKSIYON: {action}")
+        lines.append("###")
+        return "\n".join(lines)
 
 
-def analyze_message(
-    message: str,
-    tech_findings: Optional[Dict[str, Any]] = None,
+def analyze_listing(
+    text: str,
+    category: str = "Genel",
+    listed_price: Optional[float] = None,
+    market_price: Optional[float] = None,
     *,
+    client: Optional[BilgeClient] = None,
     api_url: Optional[str] = None,
     api_key: Optional[str] = None,
     model_name: Optional[str] = None,
     mock_mode: Optional[bool] = None,
-    timeout: Optional[int] = None,
-    client: Optional[BilgeClient] = None,
-) -> str:
-    """Tek mesaj için BİLGE LLM ham JSON yanıtını üretir (canlı modda `build_base_completion_prompt`)."""
+) -> Dict[str, Any]:
+    """3 katmanlı BİLGE İlan Kalkanı hibrit analiz hattını uçtan uca ve çökmeden çalıştırır."""
     active_client = client or BilgeClient(
         api_url=api_url,
         api_key=api_key,
         model_name=model_name,
         mock_mode=mock_mode,
-        timeout=timeout,
     )
-    findings = tech_findings if isinstance(tech_findings, dict) else analyze_text(message)
-    return active_client.analyze(message, findings)
+
+    is_valid, blocked_result = validate_input(text)
+    if not is_valid and blocked_result is not None:
+        empty_pre = analyze_listing_technical(
+            text if isinstance(text, str) else "",
+            category=category,
+            listed_price=listed_price,
+            market_price=market_price,
+        )
+        return {
+            "analysis": blocked_result,
+            "pre_analysis": empty_pre,
+            "raw_response": "",
+            "mode": "VALIDATION_GATE",
+            "model_name": active_client.model_name,
+            "category": category,
+        }
+
+    pre_analysis = analyze_listing_technical(
+        text,
+        category=category,
+        listed_price=listed_price,
+        market_price=market_price,
+    )
+
+    # Anlamsız rastgele karakter girdisi (T11): LLM halüsinasyonunu önle
+    if pre_analysis.get("rastgele_metin") and not pre_analysis.get("has_technical_findings"):
+        gib_result = {
+            "risk_puani": 10,
+            "risk_seviyesi": "Düşük",
+            "dolandiricilik_turu": "Anlamsız / Geçersiz İçerik",
+            "saldiri_turu": "Anlamsız / Geçersiz İçerik",
+            "kirmizi_bayraklar": [],
+            "sosyal_muhendislik_taktikleri": [],
+            "supheli_cumleler": [
+                {
+                    "cumle": text.strip()[:160],
+                    "neden": "Metin anlamlı bir ilan veya mesaj yerine rastgele karakter dizisi içermektedir.",
+                }
+            ],
+            "saticiya_sorulacak_sorular": build_default_verification_questions(category, pre_analysis),
+            "onerilen_aksiyon": (
+                "Anlamsız karakter dizisi tespit edildi; lütfen gerçek bir ilan metni veya satıcı mesajı yapıştırın."
+            ),
+            "girdi_engellendi": False,
+            "parse_hatasi": False,
+            "hibrit_koruma_tetiklendi": False,
+        }
+        return {
+            "analysis": gib_result,
+            "pre_analysis": pre_analysis,
+            "raw_response": "",
+            "mode": "PRE_ANALYZER_GIBBERISH_GUARD",
+            "model_name": active_client.model_name,
+            "category": category,
+        }
+
+    try:
+        raw_response = active_client.analyze(text, pre_analysis, category=category)
+    except BilgeAPIError as exc:
+        fallback = build_fallback_result(str(exc), pre_analysis=pre_analysis, category=category)
+        fallback["api_hatasi"] = True
+        return {
+            "analysis": fallback,
+            "pre_analysis": pre_analysis,
+            "raw_response": "",
+            "mode": "LIVE_API_ERROR",
+            "model_name": active_client.model_name,
+            "category": category,
+        }
+
+    parsed = parse_bilge_response(
+        raw_response,
+        fallback_pre_analysis=pre_analysis,
+        category=category,
+    )
+
+    return {
+        "analysis": parsed,
+        "pre_analysis": pre_analysis,
+        "raw_response": raw_response,
+        "mode": "MOCK_MODE" if active_client.mock_mode else "LIVE_API",
+        "model_name": active_client.model_name,
+        "category": category,
+    }
 
 
 def chat_with_bilge(
@@ -1076,7 +1042,6 @@ def chat_with_bilge(
     timeout: Optional[int] = None,
     client: Optional[BilgeClient] = None,
 ) -> str:
-    """BİLGE ile canlı veya simülasyon modunda sohbet yanıtı döndürür."""
     active_client = client or BilgeClient(
         api_url=api_url,
         api_key=api_key,
@@ -1084,97 +1049,87 @@ def chat_with_bilge(
         mock_mode=mock_mode,
         timeout=timeout,
     )
-    findings = tech_findings if isinstance(tech_findings, dict) else {}
-    return active_client.chat(chat_history, findings)
+    return active_client.chat(chat_history, tech_findings or {})
 
 
-def run_full_analysis(
-    text: str,
-    client: Optional[BilgeClient] = None,
+def roleplay_scammer_reply(
+    scenario_key: str,
+    roleplay_history: List[Dict[str, Any]],
     *,
     api_url: Optional[str] = None,
     api_key: Optional[str] = None,
     model_name: Optional[str] = None,
     mock_mode: Optional[bool] = None,
-) -> Dict[str, Any]:
-    """3 katmanlı hibrit analiz hattını uçtan uca ve çökme olmadan çalıştırır."""
-    if client is not None:
-        active_client = client
-    else:
-        active_client = BilgeClient(
-            api_url=api_url,
-            api_key=api_key,
-            model_name=model_name,
-            mock_mode=mock_mode,
+    timeout: Optional[int] = None,
+    client: Optional[BilgeClient] = None,
+) -> str:
+    active_client = client or BilgeClient(
+        api_url=api_url,
+        api_key=api_key,
+        model_name=model_name,
+        mock_mode=mock_mode,
+        timeout=timeout,
+    )
+    return active_client.roleplay(scenario_key, roleplay_history)
+
+
+def batch_analyze_listings(
+    rows: List[Dict[str, Any]],
+    *,
+    client: Optional[BilgeClient] = None,
+    api_url: Optional[str] = None,
+    api_key: Optional[str] = None,
+    model_name: Optional[str] = None,
+    mock_mode: Optional[bool] = None,
+) -> List[Dict[str, Any]]:
+    """CSV veya liste halindeki birden fazla ilanı sırayla tarayıp tablo özetini döndürür."""
+    active_client = client or BilgeClient(
+        api_url=api_url,
+        api_key=api_key,
+        model_name=model_name,
+        mock_mode=mock_mode,
+    )
+    results: List[Dict[str, Any]] = []
+    for idx, row in enumerate(rows or [], 1):
+        if not isinstance(row, dict):
+            continue
+        text = str(row.get("metin") or row.get("text") or row.get("ilan") or "").strip()
+        category = str(row.get("kategori") or row.get("category") or "Genel").strip() or "Genel"
+        listed_p = _safe_float(row.get("ilan_fiyati") or row.get("listed_price"))
+        market_p = _safe_float(row.get("piyasa_fiyati") or row.get("market_price"))
+
+        bundle = analyze_listing(
+            text=text,
+            category=category,
+            listed_price=listed_p,
+            market_price=market_p,
+            client=active_client,
+        )
+        analysis = bundle["analysis"]
+        pre = bundle["pre_analysis"]
+        price_info = pre.get("price_info") or {}
+        discount_str = (
+            f"%{price_info['discount_pct']}"
+            if price_info.get("discount_pct") is not None
+            else "-"
         )
 
-    # Katman 3 (Ön Kapı): Boş veya çok kısa girdi doğrulaması (API'ye gitmeden)
-    is_valid, blocked_result = validate_input(text)
-    if not is_valid and blocked_result is not None:
-        empty_pre = analyze_text(text if isinstance(text, str) else "")
-        return {
-            "analysis": blocked_result,
-            "pre_analysis": empty_pre,
-            "raw_response": "",
-            "mode": "VALIDATION_GATE",
-            "model_name": active_client.model_name,
-        }
+        results.append(
+            {
+                "No": idx,
+                "Kategori": category,
+                "İlan Özeti": (text[:70] + "…") if len(text) > 70 else text,
+                "İndirim": discount_str,
+                "Risk Puanı": int(analysis.get("risk_puani", 0)),
+                "Risk Seviyesi": str(analysis.get("risk_seviyesi", "Düşük")),
+                "Dolandırıcılık Türü": str(analysis.get("dolandiricilik_turu", "")),
+                "Kırmızı Bayraklar": ", ".join(analysis.get("kirmizi_bayraklar", [])[:4]) or "Temiz",
+                "Önerilen Aksiyon": str(analysis.get("onerilen_aksiyon", "")),
+            }
+        )
+    return results
 
-    # Katman 1: Teknik Ön Analiz (Python + Regex)
-    pre_analysis = analyze_text(text)
 
-    # Anlamsız rastgele karakter girdisi (T11 vb.): LLM halüsinasyonunu ve GPU beklemesini önle
-    if (
-        (pre_analysis.get("rastgele_metin") or pre_analysis.get("is_gibberish"))
-        and not pre_analysis.get("has_technical_findings")
-    ):
-        gibberish_result = {
-            "risk_puani": 10,
-            "risk_seviyesi": "Düşük",
-            "saldiri_turu": "Anlamsız / Geçersiz İçerik",
-            "sosyal_muhendislik_taktikleri": [],
-            "supheli_cumleler": [
-                {
-                    "cumle": text.strip()[:160],
-                    "neden": "Metin anlamlı Türkçe ifadeler yerine rastgele karakter dizisi veya sembol yığını içermektedir.",
-                }
-            ],
-            "onerilen_aksiyon": (
-                "Doğrudan bir oltalama göstergesi bulunmamıştır; ancak içerik anlamsızdır. "
-                "Yanlışlıkla kopyalanmış bir metin değilse kaynağı doğrulayın veya tam mesajı tekrar girin."
-            ),
-            "girdi_engellendi": False,
-            "parse_hatasi": False,
-        }
-        return {
-            "analysis": gibberish_result,
-            "pre_analysis": pre_analysis,
-            "raw_response": "",
-            "mode": "PRE_ANALYZER_GIBBERISH_GUARD",
-            "model_name": active_client.model_name,
-        }
-
-    # Katman 2: BİLGE LLM (Canlı API veya MOCK_MODE)
-    try:
-        raw_response = analyze_message(text, pre_analysis, client=active_client)
-    except BilgeAPIError as exc:
-        fallback = build_fallback_result(str(exc), pre_analysis=pre_analysis)
-        fallback["api_hatasi"] = True
-        return {
-            "analysis": fallback,
-            "pre_analysis": pre_analysis,
-            "raw_response": "",
-            "mode": "LIVE_API_ERROR",
-            "model_name": active_client.model_name,
-        }
-
-    # Katman 3: Güvenli JSON Ayrıştırıcı + Hibrit Koruma
-    parsed = parse_bilge_response(raw_response, fallback_pre_analysis=pre_analysis)
-
-    return {
-        "analysis": parsed,
-        "pre_analysis": pre_analysis,
-        "raw_response": raw_response,
-        "mode": "MOCK_MODE" if active_client.mock_mode else "LIVE_API",
-        "model_name": active_client.model_name,
-    }
+# Geriye dönük uyumluluk takma adları
+run_full_analysis = analyze_listing
+analyze_message = analyze_listing

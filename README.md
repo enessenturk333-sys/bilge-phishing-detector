@@ -1,56 +1,71 @@
-# 🛡️ BİLGE Oltalama (Phishing) ve Sosyal Mühendislik Dedektörü
+# 🛡️ BİLGE İlan Kalkanı — İkinci El & Kiralık Ev Sahte İlan / Kapora Dolandırıcılığı Dedektörü
 
 [![From Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97%20From%20Hugging%20Face-BILGEM--AI%2FBilge--9B--base-FFD21E?style=for-the-badge)](https://huggingface.co/BILGEM-AI/Bilge-9B-base)
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/enessenturk333-sys/bilge-phishing-detector/blob/main/colab/bilge_colab_server.ipynb)
 
 - 🤗 **From Hugging Face (Resmi Model):** [https://huggingface.co/BILGEM-AI/Bilge-9B-base](https://huggingface.co/BILGEM-AI/Bilge-9B-base)
-- 🚀 **Google Colab T4 GPU + Tek Tık Canlı Web Sitesi:** [https://colab.research.google.com/github/enessenturk333-sys/bilge-phishing-detector/blob/main/colab/bilge_colab_server.ipynb](https://colab.research.google.com/github/enessenturk333-sys/bilge-phishing-detector/blob/main/colab/bilge_colab_server.ipynb)
+- 🚀 **Google Colab Ücretsiz T4 GPU + Tek Tık Canlı Web Sitesi:** [https://colab.research.google.com/github/enessenturk333-sys/bilge-phishing-detector/blob/main/colab/bilge_colab_server.ipynb](https://colab.research.google.com/github/enessenturk333-sys/bilge-phishing-detector/blob/main/colab/bilge_colab_server.ipynb)
 
-TÜBİTAK BİLGEM **BİLGE Büyük Dil Modeli (LLM)** entegrasyonu ile geliştirilmiş, Türkçe SMS, e-posta ve anlık mesajlardaki oltalama (phishing), sosyal mühendislik ve Prompt Injection saldırılarını tespit eden **3 katmanlı hibrit** Python + Streamlit web uygulamasıdır.
+**BİLGE İlan Kalkanı**, Türkiye'deki ikinci el alışveriş platformları (Sahibinden, Letgo, Dolap, Arabam vb.) ve kiralık emlak ilanlarında yaygın görülen **kapora dolandırıcılığı**, **sahte "Param Güvende" / taklit ödeme linkleri (typosquatting)**, **aşırı düşük yem fiyat anomalileri** ve **platform dışına çekme tuzaklarını** tespit etmek için **TÜBİTAK BİLGEM BİLGE (`BILGEM-AI/Bilge-9B-base`)** ile geliştirilmiş 3 katmanlı hibrit yapay zeka güvenlik platformudur.
 
 ---
 
-## 🎯 Proje Amacı
+## ✨ Öne Çıkan Özellikler
 
-Geleneksel anahtar kelime filtreleri bağlama dayalı sosyal mühendislik saldırılarını kaçırabilirken, yalnızca dil modellerine dayalı çözümler ise deterministik teknik göstergeleri (IP adresli URL, kısaltılmış link, IBAN deseni vb.) veya Prompt Injection saldırılarını gözden kaçırabilmektedir. Bu proje, **deterministik teknik ön analiz**, **BİLGE LLM anlamsal değerlendirmesi** ve **güvenli çıktı ayrıştırma** katmanlarını birleştirerek hem güvenilir hem de açıklanabilir Türkçe tehdit analizi sunar.
+1. **🔍 Detaylı İlan & Kapora Analizi:**
+   - **Fiyat Anomali Motoru:** İlan fiyatı ile piyasa fiyatını karşılaştırarak `%50+` (Kritik Yem) ve `%35–49` (Aşırı Düşük) indirim anomalilerini otomatik işaretler.
+   - **Sahte "Param Güvende" & Typosquatting Dedektörü:** Resmi platform beyaz listesi dışındaki taklit alan adlarını (`difflib.SequenceMatcher >= 0.72` + anahtar kelime eşleşmesi) anında yakalar.
+   - **🖍️ Metin Üzerinde İşaretli Tuzaklar:** İlan metnindeki kapora, IBAN, sahte link ve hikâye kalıplarını XSS-güvenli (`html.escape`) renkli `<mark>` vurgularıyla gösterir.
+   - **🎯 Satıcıyı Test Etme Soruları + HTML Rapor & USOM/CİMER İhbar Taslağı:** Kategoriye özel doğrulama soruları, yazdırılabilir tek dosya HTML rapor indirme ve kopyalanabilir resmi şikâyet taslağı üretir.
+2. **💬 BİLGE İlan Danışmanı (Canlı Sohbet):**
+   - Şüpheli ilan metinlerini, WhatsApp mesajlarını veya ödeme linklerini yapıştırarak BİLGE ile karşılıklı sohbet edin (reddetme koruma filtresi ve teknik ön tarama uyarı şeridiyle).
+3. **🎭 Dolandırıcıyla Pratik Yap (Eğitim Simülasyonu + Güvenlik Karnesi):**
+   - 3 gerçekçi senaryoda (Ucuz Kiralık Ev + Tayin, Sahte Param Güvende iPhone, Şehir Dışı Kapora Araç) satıcıyla güvenli yer tutucularla (`[ÖRNEK-IBAN]`, `http://sahte-ornek-link.test`) pazarlık yapıp sonunda 0–100 **Dolandırıcılık Farkındalık Karnesi** alın.
+4. **📊 Toplu İlan Tarama (CSV):**
+   - CSV dosyanızı yükleyin veya tek tıkla 8 ilanlık örnek veri setini tarayıp özet metrikleri, risk dağılım grafiğini ve indirilebilir CSV raporunu görün.
+5. **🔐 6 Haneli PIN Destekli Şifreli Hugging Face Token Kasası:**
+   - `PBKDF2-HMAC-SHA256` (310.000 iterasyon, benzersiz salt) + `Fernet` (AES) şifreleme ve 5 hatalı denemede 60 saniye brute-force kilidi ile uzun `hf_...` token'ınızı güvenle saklayıp 6 rakamla hızlı giriş yapın.
 
 ---
 
 ## 🏗️ 3 Katmanlı Hibrit Mimari
 
 ```text
-Kullanıcı Mesajı
+İlan Metni + Kategori + (Opsiyonel İlan / Piyasa Fiyatı)
       │
       ▼
-[Ön Doğrulama Kapısı — src/parser.py]
-  • Boş veya çok kısa girdileri API'ye gitmeden yakalar
+[Katman 1: İlan & Kapora Teknik Motoru — src/pre_analyzer.py]
+  • Fiyat Anomali Motoru (%50+ Kritik Yem / %35+ Aşırı Düşük)
+  • Sahte Param Güvende / Typosquatting + Kısa/IP/Şüpheli Uzantılı Linkler
+  • Türk IBAN, Kapora / Ön Ödeme, WhatsApp / Platform Dışına Çekme
+  • Tayin / Yurtdışı Hikâyeleri, Yapay Kıtlık, Fatura/Ekspertiz Kaçınma
+  • XSS-Güvenli Inline Highlighting + Prompt Injection & Rastgele Metin Koruması
       │
       ▼
-[Katman 1: Teknik Ön Analiz — src/pre_analyzer.py]
-  • URL, kısaltılmış link (bit.ly, tinyurl, t.co, goo.gl vb.)
-  • IP adresli URL'ler ve şüpheli uzantılar (.xyz, .top, .click, .info, .tk vb.)
-  • Taklit kurum/marka alan adları, telefon numaraları, IBAN ve finansal anahtar kelimeler
-  • Yapay aciliyet ifadeleri ("hemen", "son 1 saat", "bloke", "icra", "hesabınız kapatılacak")
-  • Prompt Injection sinyalleri ve anlamsız metin kontrolü
+[Katman 2: BİLGE-9B-base Entegrasyonu — src/prompts.py & src/bilge_client.py]
+  • Satır bazlı kırılmaz few-shot tamamlama (`RISK_PUANI:` prefill)
+  • Canlı Sohbet (`BİLGE:` prefill + reddetme koruması) ve Roleplay (`SATICI:` prefill)
+  • Colab T4 GPU'da `BilgeStoppingCriteria` (yalnızca yeni token dilimi) + `MOCK_MODE`
       │
       ▼
-[Katman 2: BİLGE LLM Entegrasyonu — src/bilge_client.py & src/prompts.py]
-  • OpenAI uyumlu `/chat/completions` REST API çağrısı (`requests`)
-  • Prompt Injection korumalı ve katı JSON zorlayıcı Türkçe sistem promptu
-  • API anahtarı olmadan tam test için akıllı simülasyon modu (`MOCK_MODE=true`)
-      │
-      ▼
-[Katman 3: Güvenli Çıktı Ayrıştırıcı — src/parser.py]
-  • Markdown kod bloklarını (```json ... ```) temizler ve şemayı doğrular
-  • Hatalı/eksik JSON yanıtlarında çökmeden güvenli varsayılan çıktı üretir
-      │
-      ▼
-[Streamlit Türkçe Arayüz — app.py]
-  • Sol menüden iki çalışma modu:
-    1) 💬 BİLGE ile Sohbet & SMS Testi (canlı sohbet + teknik ön tarama şeridi)
-    2) 🔍 Detaylı Rapor Analizi (renkli risk göstergesi, taktikler, şüpheli cümleler, history.json)
-  • Dinamik BİLGE / Colab API URL ayarı ve `/health` bağlantı testi
+[Katman 3: Çift Modlu Ayrıştırıcı & Hibrit Koruma — src/parser.py & src/report_export.py]
+  • JSON + Satır Bazlı Key-Value ayrıştırıcı, kategoriye özel doğrulama soruları
+  • Sahte Param Güvende (>=90), Kapora+IBAN/Fiyat (>=85), Prompt Injection (>=85) kalkanı
+  • Roleplay Güvenlik Karnesi, Yazdırılabilir HTML Rapor ve USOM/CİMER İhbar Taslağı
 ```
+
+---
+
+## ☁️ Google Colab (Ücretsiz T4 GPU) ile Tek Tıkla Canlı Web Sitesi
+
+Bilgisayarınızda PowerShell açmadan veya URL kopyalamadan **BİLGE İlan Kalkanı**'nı doğrudan Google Colab T4 GPU üzerinde açabilirsiniz:
+
+1. Üstteki **Open in Colab** rozetine tıklayın ve **Çalışma Zamanı → Çalışma zamanı türünü değiştir → T4 GPU** seçin.
+2. **Çalışma Zamanı → Tümünü Çalıştır (Run all)** deyin:
+   - **Hücre 1–3:** Paketler, `cloudflared`, 6 haneli PIN destekli HF girişi, 4-bit `Bilge-9B-base` ve 3 modlu FastAPI GPU sunucusu (`127.0.0.1:8000`) açılır.
+   - **Hücre 4:** 12 gerçekçi ilan/kapora senaryosu canlı BİLGE üzerinde çalıştırılıp `tests/test_results.md` raporu gösterilir.
+   - **Hücre 5:** Streamlit arayüzü canlı BİLGE'ye bağlı olarak başlatılır ve Cloudflare Tunnel üzerinden tek tık web sitesi butonu üretilir.
+3. En altta beliren **🛡️ BİLGE İlan Kalkanı Canlı Web Sitesini Aç** butonuna tıklayın!
 
 ---
 
@@ -58,125 +73,40 @@ Kullanıcı Mesajı
 
 ```text
 bilge-phishing-detector/
-├── app.py                  # Streamlit Türkçe web arayüzü
-├── requirements.txt        # Proje bağımlılıkları
-├── .env.example            # API yapılandırma şablonu (gerçek anahtar içermez)
-├── .gitignore              # Git dışı bırakılacak dosyalar (.env, .venv, history.json vb.)
-├── README.md               # Proje dokümantasyonu
+├── app.py                        # 4 modlu BİLGE İlan Kalkanı Streamlit arayüzü
 ├── colab/
-│   └── bilge_colab_server.ipynb  # Google Colab ücretsiz T4 GPU BİLGE API sunucusu + Cloudflare Tunnel
+│   └── bilge_colab_server.ipynb  # 5 hücreli Google Colab T4 GPU + Tek Tık Canlı Web Sitesi
 ├── src/
 │   ├── __init__.py
-│   ├── pre_analyzer.py     # Katman 1: Python + Regex teknik ön analiz modülü
-│   ├── prompts.py          # Katman 2A: BİLGE Türkçe sistem promptu ve istek oluşturucu
-│   ├── bilge_client.py     # Katman 2B: OpenAI-uyumlu BİLGE REST API istemcisi + MOCK_MODE
-│   └── parser.py           # Katman 3: Girdi doğrulayıcı ve güvenli JSON ayrıştırıcı
-└── tests/
-    ├── test_cases.json     # 12 Türkçe test senaryosu (6 oltalama, 3 zararsız, 3 sınır durumu)
-    ├── run_tests.py        # Otomatik test çalıştırıcı ve rapor üretici
-    └── test_results.md     # Otomatik oluşturulan Markdown test sonuç raporu
+│   ├── pre_analyzer.py           # Katman 1: Fiyat anomalisi, sahte Param Güvende, kapora/IBAN, HTML vurgulama
+│   ├── prompts.py                # Katman 2A: İlan analizi, sohbet ve 3 roleplay senaryosu promptları
+│   ├── bilge_client.py           # Katman 2B: OpenAI-uyumlu BİLGE istemcisi, sohbet, roleplay, toplu tarama
+│   ├── parser.py                 # Katman 3: Çift modlu ayrıştırıcı, hibrit koruma, roleplay karnesi
+│   ├── report_export.py          # Yazdırılabilir HTML rapor ve USOM/CİMER ihbar taslağı üreticisi
+│   └── token_vault.py            # 6 haneli PIN destekli PBKDF2+Fernet Token Kasası (brute-force korumalı)
+├── tests/
+│   ├── test_cases.json           # 12 gerçekçi Türkiye ilan/kapora test senaryosu
+│   ├── run_tests.py              # 12 senaryo + tüm birim testleri ve Markdown rapor üreticisi
+│   └── test_results.md           # Otomatik oluşturulan test sonuç raporu
+├── requirements.txt
+├── .env.example
+├── .gitignore                    # .env, .vault/, *token_vault*.json, .venv/, history.json hariç
+└── README.md
 ```
 
 ---
 
-## ☁️ Google Colab (Ücretsiz T4 GPU) ile Tek Tıkla Canlı Web Sitesi
+## ⚙️ Yerel Kurulum ve Çalıştırma (Windows PowerShell)
 
-Yerel bilgisayarınızda PowerShell açmadan veya URL kopyalamadan **TÜBİTAK BİLGEM BİLGE (`BILGEM-AI/Bilge-9B-base`)** modelini Google Colab ücretsiz T4 GPU üzerinde çalıştırıp doğrudan canlı web arayüzünü açabilirsiniz:
-
-1. **Colab Notebook'u Açın ve T4 GPU Seçin:**
-   - Sayfanın üstündeki **Open in Colab** rozetine (veya [bu bağlantıya](https://colab.research.google.com/github/enessenturk333-sys/bilge-phishing-detector/blob/main/colab/bilge_colab_server.ipynb)) tıklayın.
-   - **Çalışma Zamanı (Runtime) → Çalışma zamanı türünü değiştir → T4 GPU** seçeneğini aktif edin.
-2. **"Tümünü Çalıştır" (Run All) Deyin:**
-   - **Hücre 1–3:** Paketler, `cloudflared`, 4-bit `Bilge-9B-base` modeli ve optimize FastAPI sunucusu (`127.0.0.1:8000`) başlatılır.
-   - **Hücre 4:** 12 senaryoluk canlı BİLGE testi satır satır çalıştırılıp `tests/test_results.md` raporu gösterilir.
-   - **Hücre 5:** Streamlit web arayüzü canlı BİLGE'ye bağlı olarak başlatılır ve Cloudflare Tunnel üzerinden herkese açık tek tık linki üretilir.
-3. **Tıklayıp Konuşun:**
-   - En altta beliren **🌐 BİLGE AI Canlı Web Sitesini Aç (Tıkla ve Konuş)** butonuna tıklayın (Colab sekmesini açık bıraktığınız sürece site aktif kalır).
-
----
-
-## ⚙️ Kurulum
-
-### 1. Sanal Ortam Oluşturma ve Bağımlılıkları Yükleme
-
-**Windows (PowerShell):**
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-```
-
-**Linux / macOS:**
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-```
-
-### 2. `.env` Yapılandırması
-
-`.env.example` dosyasını `.env` olarak kopyalayın:
-
-```powershell
 Copy-Item .env.example .env
-```
 
-`.env` dosya içeriği:
-
-```env
-BILGE_API_URL=https://api.bilge.tubitak.gov.tr/v1
-BILGE_API_KEY=your_bilge_api_key_here
-BILGE_MODEL_NAME=bilge-llm
-MOCK_MODE=true
-BILGE_TIMEOUT=95
-```
-
-- **Simülasyon Modu (`MOCK_MODE=true`):** BİLGE API anahtarı girilmeden önce `pre_analyzer.py` bulgularına göre gerçekçi ve tutarlı Türkçe JSON analiz sonuçları üretir.
-- **Canlı BİLGE API Modu (`MOCK_MODE=false`):** TÜBİTAK BİLGEM tarafından sağlanan geçerli `BILGE_API_URL`, `BILGE_API_KEY` ve `BILGE_MODEL_NAME` değerleri ile `/chat/completions` uç noktasına doğrudan istek gönderir.
-
----
-
-## 🚀 Uygulamayı Çalıştırma
-
-```powershell
-.\.venv\Scripts\streamlit.exe run app.py
-```
-
-(Sanal ortam aktif ise doğrudan `streamlit run app.py` komutunu kullanabilirsiniz.)
-
----
-
-## 🧪 Otomatik Testleri Çalıştırma
-
-12 senaryoluk test paketini (6 oltalama, 3 zararsız, 3 sınır durumu) ve güvenli ayrıştırıcı kontrollerini çalıştırmak için:
-
-```powershell
+# Otomatik 12 senaryo + tüm birim testlerini çalıştır
 .\.venv\Scripts\python.exe tests/run_tests.py
-```
 
-Test tamamlandığında:
-- Terminale renkli/hizalı özet tablo basılır.
-- Proje raporunda doğrudan kullanılabilecek Markdown tablosu `tests/test_results.md` dosyasına yazılır.
-
----
-
-## 📋 Beklenen JSON Çıktı Şeması
-
-```json
-{
-  "risk_puani": 92,
-  "risk_seviyesi": "Kritik",
-  "saldiri_turu": "Sahte Kargo / Teslimat Oltalama (Smishing)",
-  "sosyal_muhendislik_taktikleri": [
-    "Kargo / Lojistik Kurumu Taklidi",
-    "Yapay Aciliyet ve Zaman Baskısı"
-  ],
-  "supheli_cumleler": [
-    {
-      "cumle": "Hemen onaylayın: http://ptt-kargo-teslimat.xyz/guncelle",
-      "neden": "Şüpheli uzantılı sahte alan adı ve acil tıklama yönlendirmesi içeriyor."
-    }
-  ],
-  "onerilen_aksiyon": "Bağlantıya tıklamayın, kargo durumunuzu yalnızca resmi uygulamadan kontrol edin."
-}
+# Web uygulamasını başlat
+.\.venv\Scripts\streamlit.exe run app.py
 ```
