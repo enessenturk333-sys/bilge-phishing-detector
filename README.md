@@ -1,5 +1,9 @@
 # 🛡️ BİLGE Oltalama (Phishing) ve Sosyal Mühendislik Dedektörü
 
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/enessenturk333-sys/bilge-phishing-detector/blob/main/colab/bilge_colab_server.ipynb)
+
+🔗 **Doğrudan Google Colab T4 GPU Sunucusu:** [https://colab.research.google.com/github/enessenturk333-sys/bilge-phishing-detector/blob/main/colab/bilge_colab_server.ipynb](https://colab.research.google.com/github/enessenturk333-sys/bilge-phishing-detector/blob/main/colab/bilge_colab_server.ipynb)
+
 TÜBİTAK BİLGEM **BİLGE Büyük Dil Modeli (LLM)** entegrasyonu ile geliştirilmiş, Türkçe SMS, e-posta ve anlık mesajlardaki oltalama (phishing), sosyal mühendislik ve Prompt Injection saldırılarını tespit eden **3 katmanlı hibrit** Python + Streamlit web uygulamasıdır.
 
 ---
@@ -55,6 +59,8 @@ bilge-phishing-detector/
 ├── .env.example            # API yapılandırma şablonu (gerçek anahtar içermez)
 ├── .gitignore              # Git dışı bırakılacak dosyalar (.env, .venv, history.json vb.)
 ├── README.md               # Proje dokümantasyonu
+├── colab/
+│   └── bilge_colab_server.ipynb  # Google Colab ücretsiz T4 GPU BİLGE API sunucusu + Cloudflare Tunnel
 ├── src/
 │   ├── __init__.py
 │   ├── pre_analyzer.py     # Katman 1: Python + Regex teknik ön analiz modülü
@@ -66,6 +72,22 @@ bilge-phishing-detector/
     ├── run_tests.py        # Otomatik test çalıştırıcı ve rapor üretici
     └── test_results.md     # Otomatik oluşturulan Markdown test sonuç raporu
 ```
+
+---
+
+## ☁️ Google Colab (Ücretsiz T4 GPU) ile 3 Adımda Gerçek BİLGE Çalıştırma
+
+Yerel bilgisayarınızda güçlü bir GPU olmadan, TÜBİTAK BİLGEM BİLGE modelini **Google Colab ücretsiz T4 GPU** üzerinde 4-bit quantization ile çalıştırıp bu uygulamaya bağlayabilirsiniz:
+
+1. **Colab Notebook'u Açın ve T4 GPU Seçin:**
+   - Sayfanın üstündeki **Open in Colab** rozetine (veya [bu bağlantıya](https://colab.research.google.com/github/enessenturk333-sys/bilge-phishing-detector/blob/main/colab/bilge_colab_server.ipynb)) tıklayın.
+   - Üst menüden **Çalışma Zamanı (Runtime) → Çalışma zamanı türünü değiştir → T4 GPU** seçeneğini aktif edin.
+2. **Sunucuyu ve Cloudflare Tünelini Başlatın:**
+   - **Hücre 1** (paketler + hesap/token gerektirmeyen `cloudflared` kurulumu), **Hücre 2** (4-bit BİLGE model yükleme) ve **Hücre 3** (FastAPI + Cloudflare Tunnel) hücrelerini sırayla çalıştırın.
+   - Hücre 3 çıktısında ekrana basılan `https://....trycloudflare.com` adresini kopyalayın. *(İsteğe bağlı olarak **Hücre 4**'ü çalıştırıp 12 otomatik testi doğrudan Colab içindeki gerçek BİLGE sunucusuna karşı koşturabilirsiniz.)*
+3. **Streamlit Arayüzünden Tek Tıkla Bağlanın:**
+   - Yerel Streamlit uygulamasını (`.\.venv\Scripts\streamlit.exe run app.py`) açın.
+   - Sol menüdeki **⚙️ BİLGE Bağlantı Ayarları** bölümünden **Simülasyon Modu (MOCK_MODE)** anahtarını kapatın, kopyaladığınız `https://....trycloudflare.com` adresini **Colab / BİLGE API URL** kutusuna yapıştırın (`/v1/chat/completions` otomatik tamamlanır) ve **🔌 Bağlantıyı Test Et** butonuna basıp gerçek BİLGE ile analize başlayın.
 
 ---
 

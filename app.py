@@ -16,7 +16,7 @@ from typing import Any, Dict, List
 
 import streamlit as st
 
-from src.bilge_client import BilgeClient, run_full_analysis
+from src.bilge_client import BilgeClient, normalize_completions_url, run_full_analysis
 
 BASE_DIR = Path(__file__).resolve().parent
 HISTORY_FILE = BASE_DIR / "history.json"
@@ -474,29 +474,78 @@ def main() -> None:
     )
     inject_custom_css()
 
+    default_client = BilgeClient()
+
     if "message_input" not in st.session_state:
         st.session_state["message_input"] = ""
     if "active_bundle" not in st.session_state:
         st.session_state["active_bundle"] = None
     if "active_message" not in st.session_state:
         st.session_state["active_message"] = ""
-
-    client = BilgeClient()
+    if "mock_mode_toggle" not in st.session_state:
+        st.session_state["mock_mode_toggle"] = default_client.mock_mode
+    if "bilge_api_url_input" not in st.session_state:
+        st.session_state["bilge_api_url_input"] = default_client.api_url
+    if "detected_remote_model" not in st.session_state:
+        st.session_state["detected_remote_model"] = ""
+    if "health_status" not in st.session_state:
+        st.session_state["health_status"] = None
 
     # --- SIDEBAR ---
     with st.sidebar:
         st.markdown("## 🛡️ BİLGE Dedektör")
-        if client.mock_mode:
+
+        st.markdown("### ⚙️ BİLGE Bağlantı Ayarları")
+        mock_mode = st.toggle(
+            "Simülasyon Modu (MOCK_MODE)",
+            key="mock_mode_toggle",
+            help="Açıkken API gerektirmeden akıllı simülasyon çalışır. Google Colab veya canlı BİLGE API için kapatın.",
+        )
+        api_url_input = st.text_input(
+            "Colab / BİLGE API URL",
+            key="bilge_api_url_input",
+            placeholder="https://xxxx.trycloudflare.com",
+            help="Colab'dan aldığınız trycloudflare.com adresini yapıştırın; /v1/chat/completions otomatik tamamlanır.",
+        )
+
+        resolved_endpoint = normalize_completions_url(api_url_input)
+        active_model_name = (
+            st.session_state["detected_remote_model"]
+            if (not mock_mode and st.session_state["detected_remote_model"])
+            else default_client.model_name
+        )
+        client = BilgeClient(
+            api_url=api_url_input,
+            model_name=active_model_name,
+            mock_mode=mock_mode,
+        )
+
+        if mock_mode:
             st.info(
-                f"**Mod:** Akıllı Simülasyon (`MOCK_MODE=true`)\n\n"
+                f"**Aktif Mod:** Akıllı Simülasyon (`MOCK_MODE=true`)\n\n"
                 f"**Model:** `{client.model_name}`"
             )
         else:
             st.success(
-                f"**Mod:** Canlı BİLGE LLM API\n\n"
-                f"**Model:** `{client.model_name}`"
+                f"**Aktif Mod:** Canlı BİLGE / Colab API\n\n"
+                f"**Uç Nokta:** `{resolved_endpoint}`"
             )
 
+        if st.button("🔌 Bağlantıyı Test Et", key="test_conn_btn", width="stretch"):
+            with st.spinner("Sunucu `/health` kontrolü yapılıyor..."):
+                health_res = client.check_health(timeout=10)
+            st.session_state["health_status"] = health_res
+            if health_res.get("ok") and health_res.get("model"):
+                st.session_state["detected_remote_model"] = str(health_res["model"])
+
+        health_status = st.session_state.get("health_status")
+        if health_status is not None:
+            if health_status.get("ok"):
+                st.success(f"✅ {health_status['detail']}")
+            else:
+                st.error(f"❌ {health_status['detail']}")
+
+        st.divider()
         st.markdown("### ⚡ Hazır Örnek Mesajlar")
         st.caption("Tek tıkla metin alanını doldurup test edebilirsiniz:")
         for key, sample in SAMPLE_MESSAGES.items():

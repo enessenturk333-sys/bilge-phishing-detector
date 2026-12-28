@@ -1,6 +1,6 @@
 # BİLGE Oltalama ve Sosyal Mühendislik Dedektörü — Otomatik Test Sonuçları
 
-- **Test Tarihi:** 28.12.2026 03:34:47
+- **Test Tarihi:** 28.12.2026 03:52:15
 - **Çalışma Modu:** Akıllı Simülasyon (MOCK_MODE=true)
 - **Model Adı:** `bilge-llm`
 - **Başarı Oranı:** **12 / 12** (%100)

@@ -12,6 +12,7 @@ import json
 import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlparse
 
 import requests
 from dotenv import load_dotenv
@@ -29,6 +30,134 @@ def _parse_bool_env(value: Optional[str], default: bool = True) -> bool:
     if value is None:
         return default
     return value.strip().lower() in {"1", "true", "yes", "evet", "on"}
+
+
+def normalize_completions_url(api_url: Optional[str]) -> str:
+    """Verilen kök/tünel URL'sini otomatik olarak OpenAI `/v1/chat/completions` ucuna tamamlar.
+
+    Örnekler:
+        - `https://abc.trycloudflare.com` -> `https://abc.trycloudflare.com/v1/chat/completions`
+        - `https://abc.trycloudflare.com/v1` -> `https://abc.trycloudflare.com/v1/chat/completions`
+        - `https://abc.trycloudflare.com/v1/chat/completions` -> aynen korunur
+    """
+    base = (api_url or "").strip().rstrip("/")
+    if not base:
+        return "https://api.bilge.tubitak.gov.tr/v1/chat/completions"
+    if not re.match(r"(?i)^https?://", base):
+        base = f"https://{base}"
+    if base.endswith("/v1/chat/completions") or base.endswith("/chat/completions"):
+        return base
+    if base.endswith("/v1"):
+        return f"{base}/chat/completions"
+    return f"{base}/v1/chat/completions"
+
+
+def derive_health_url(api_url: Optional[str]) -> str:
+    """Verilen API veya tünel URL'sinden `/health` sağlık kontrolü adresini türetir."""
+    completions = normalize_completions_url(api_url)
+    for suffix in ("/v1/chat/completions", "/chat/completions", "/v1"):
+        if completions.endswith(suffix):
+            return completions[: -len(suffix)] + "/health"
+    return completions.rstrip("/") + "/health"
+
+
+def _is_keyless_endpoint(url: str) -> bool:
+    """Colab Cloudflare Tunnel veya yerel sunucu adresleri API anahtarı olmadan çağrılabilir."""
+    try:
+        host = (urlparse(url).hostname or "").lower()
+    except ValueError:
+        return False
+    return (
+        host in {"localhost", "127.0.0.1", "0.0.0.0"}
+        or host.endswith(".trycloudflare.com")
+        or host.endswith(".ngrok-free.app")
+        or host.endswith(".ngrok.io")
+    )
+
+
+def check_api_health(
+    api_url: str,
+    api_key: str = "",
+    timeout: int = 10,
+) -> Dict[str, Any]:
+    """Hedef BİLGE / Colab API sunucusunun `/health` ucunu test eder."""
+    raw = (api_url or "").strip()
+    if not raw:
+        return {
+            "ok": False,
+            "status_code": None,
+            "health_url": "",
+            "completions_url": "",
+            "model": None,
+            "detail": "Lütfen geçerli bir Colab veya BİLGE API URL'si girin.",
+            "payload": None,
+        }
+
+    completions_url = normalize_completions_url(raw)
+    health_url = derive_health_url(raw)
+
+    headers: Dict[str, str] = {}
+    cleaned_key = (api_key or "").strip()
+    if cleaned_key and cleaned_key not in {"your_bilge_api_key_here", "BURAYA_API_ANAHTARINIZI_YAZIN"}:
+        headers["Authorization"] = f"Bearer {cleaned_key}"
+
+    try:
+        resp = requests.get(health_url, headers=headers, timeout=timeout)
+    except requests.Timeout:
+        return {
+            "ok": False,
+            "status_code": None,
+            "health_url": health_url,
+            "completions_url": completions_url,
+            "model": None,
+            "detail": f"Sunucu {timeout} saniye içinde yanıt vermedi ({health_url}).",
+            "payload": None,
+        }
+    except requests.RequestException as exc:
+        return {
+            "ok": False,
+            "status_code": None,
+            "health_url": health_url,
+            "completions_url": completions_url,
+            "model": None,
+            "detail": f"Sunucuya bağlanılamadı: {exc}",
+            "payload": None,
+        }
+
+    payload: Any = None
+    try:
+        payload = resp.json()
+    except ValueError:
+        payload = {"raw": resp.text[:300]}
+
+    if resp.status_code == 200:
+        remote_model = payload.get("model") if isinstance(payload, dict) else None
+        device = payload.get("device") if isinstance(payload, dict) else None
+        extra_parts = []
+        if remote_model:
+            extra_parts.append(f"Model: {remote_model}")
+        if device:
+            extra_parts.append(f"Cihaz: {device}")
+        suffix = f" ({', '.join(extra_parts)})" if extra_parts else ""
+        return {
+            "ok": True,
+            "status_code": 200,
+            "health_url": health_url,
+            "completions_url": completions_url,
+            "model": remote_model,
+            "detail": f"Bağlantı başarılı! Sunucu hazır{suffix}.",
+            "payload": payload,
+        }
+
+    return {
+        "ok": False,
+        "status_code": resp.status_code,
+        "health_url": health_url,
+        "completions_url": completions_url,
+        "model": None,
+        "detail": f"Sunucu HTTP {resp.status_code} yanıtı döndürdü ({health_url}).",
+        "payload": payload,
+    }
 
 
 def _split_sentences(text: str) -> List[str]:
@@ -58,18 +187,30 @@ class BilgeClient:
             if mock_mode is not None
             else _parse_bool_env(os.getenv("MOCK_MODE"), default=True)
         )
-        env_timeout = os.getenv("BILGE_TIMEOUT", "30")
-        try:
-            self.timeout = timeout if timeout is not None else int(env_timeout)
-        except ValueError:
-            self.timeout = 30
+        env_timeout = os.getenv("BILGE_TIMEOUT")
+        default_timeout = 90 if _is_keyless_endpoint(self.api_url) else 30
+        if timeout is not None:
+            self.timeout = timeout
+        elif env_timeout:
+            try:
+                parsed_timeout = int(env_timeout)
+                self.timeout = max(parsed_timeout, 90) if _is_keyless_endpoint(self.api_url) else parsed_timeout
+            except ValueError:
+                self.timeout = default_timeout
+        else:
+            self.timeout = default_timeout
 
     @property
     def completions_endpoint(self) -> str:
-        base = self.api_url.rstrip("/")
-        if base.endswith("/chat/completions"):
-            return base
-        return f"{base}/chat/completions"
+        return normalize_completions_url(self.api_url)
+
+    @property
+    def health_endpoint(self) -> str:
+        return derive_health_url(self.api_url)
+
+    def check_health(self, timeout: int = 10) -> Dict[str, Any]:
+        """Yapılandırılmış sunucunun `/health` ucuna istek atarak erişilebilirliğini doğrular."""
+        return check_api_health(self.api_url, api_key=self.api_key, timeout=timeout)
 
     def analyze(self, message: str, pre_analysis: Dict[str, Any]) -> str:
         """Mesajı BİLGE LLM'e (veya MOCK_MODE aktifse simülatöre) gönderip ham JSON döndürür."""
@@ -78,15 +219,21 @@ class BilgeClient:
         return self._live_api_request(message, pre_analysis)
 
     def _live_api_request(self, message: str, pre_analysis: Dict[str, Any]) -> str:
-        if not self.api_key or self.api_key in {"your_bilge_api_key_here", "BURAYA_API_ANAHTARINIZI_YAZIN"}:
+        endpoint = self.completions_endpoint
+        is_placeholder_key = not self.api_key or self.api_key in {
+            "your_bilge_api_key_here",
+            "BURAYA_API_ANAHTARINIZI_YAZIN",
+        }
+        if is_placeholder_key and not _is_keyless_endpoint(endpoint):
             raise BilgeAPIError(
-                "Canlı API modu (MOCK_MODE=false) seçili ancak geçerli bir BILGE_API_KEY tanımlı değil."
+                "Canlı API modu (MOCK_MODE=false) seçili ancak geçerli bir BILGE_API_KEY tanımlı değil. "
+                "Colab sunucusu kullanıyorsanız https://....trycloudflare.com adresini girin."
             )
 
-        headers = {
-            "Authorization": f"Bearer {self.api_key}",
-            "Content-Type": "application/json",
-        }
+        headers = {"Content-Type": "application/json"}
+        if not is_placeholder_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+
         payload = {
             "model": self.model_name,
             "messages": [
@@ -98,7 +245,7 @@ class BilgeClient:
 
         try:
             response = requests.post(
-                self.completions_endpoint,
+                endpoint,
                 headers=headers,
                 json=payload,
                 timeout=self.timeout,
@@ -591,9 +738,22 @@ class BilgeClient:
 def run_full_analysis(
     text: str,
     client: Optional[BilgeClient] = None,
+    *,
+    api_url: Optional[str] = None,
+    api_key: Optional[str] = None,
+    model_name: Optional[str] = None,
+    mock_mode: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """3 katmanlı hibrit analiz hattını uçtan uca ve çökme olmadan çalıştırır."""
-    active_client = client or BilgeClient()
+    if client is not None:
+        active_client = client
+    else:
+        active_client = BilgeClient(
+            api_url=api_url,
+            api_key=api_key,
+            model_name=model_name,
+            mock_mode=mock_mode,
+        )
 
     # Katman 3 (Ön Kapı): Boş veya çok kısa girdi doğrulaması (API'ye gitmeden)
     is_valid, blocked_result = validate_input(text)
