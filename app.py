@@ -30,6 +30,33 @@ MAX_HISTORY_ITEMS = 25
 MODE_CHAT = "💬 BİLGE ile Sohbet & SMS Testi"
 MODE_REPORT = "🔍 Detaylı Rapor Analizi"
 
+HF_MODEL_ID = "BILGEM-AI/Bilge-9B-base"
+HF_MODEL_URL = "https://huggingface.co/BILGEM-AI/Bilge-9B-base"
+
+HF_REFERENCE_CODE = '''import os
+import torch
+from huggingface_hub import login
+from transformers import AutoTokenizer, AutoModelForCausalLM, BitsAndBytesConfig
+
+MODEL_ID = "BILGEM-AI/Bilge-9B-base"
+hf_token = os.environ.get("HF_TOKEN")
+login(token=hf_token)
+
+bnb_config = BitsAndBytesConfig(
+    load_in_4bit=True,
+    bnb_4bit_quant_type="nf4",
+    bnb_4bit_use_double_quant=True,
+    bnb_4bit_compute_dtype=torch.float16,
+)
+
+tokenizer = AutoTokenizer.from_pretrained(MODEL_ID, token=hf_token)
+model = AutoModelForCausalLM.from_pretrained(
+    MODEL_ID,
+    quantization_config=bnb_config,
+    device_map="auto",
+    token=hf_token,
+)'''
+
 SAMPLE_MESSAGES: Dict[str, Dict[str, str]] = {
     "kargo": {
         "label": "📦 Sahte Kargo SMS'i",
@@ -209,6 +236,38 @@ def inject_custom_css() -> None:
             color: #cbd5e1;
             font-size: 0.94rem;
             line-height: 1.5;
+        }
+        .hf-badge-link {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.4rem;
+            background: rgba(255, 210, 30, 0.14);
+            border: 1px solid rgba(255, 210, 30, 0.55);
+            color: #fef08a !important;
+            text-decoration: none !important;
+            padding: 0.3rem 0.72rem;
+            border-radius: 999px;
+            font-size: 0.83rem;
+            font-weight: 700;
+            margin-top: 0.65rem;
+        }
+        .hf-badge-link:hover {
+            background: rgba(255, 210, 30, 0.26);
+        }
+        .hf-sidebar-card {
+            display: block;
+            background: #fffbeb;
+            border: 1px solid #fcd34d;
+            border-radius: 10px;
+            padding: 0.55rem 0.75rem;
+            color: #92400e !important;
+            text-decoration: none !important;
+            font-size: 0.84rem;
+            font-weight: 700;
+            margin-bottom: 0.55rem;
+        }
+        .hf-sidebar-card:hover {
+            background: #fef3c7;
         }
         .chat-alert-strip {
             background-color: #fff7ed;
@@ -574,7 +633,7 @@ def render_analysis_result(result_bundle: Dict[str, Any]) -> None:
 
 def render_chat_mode(client: BilgeClient) -> None:
     st.markdown(
-        """
+        f"""
         <div class="hero-box">
             <h1>💬 BİLGE ile Canlı Sohbet & SMS Testi</h1>
             <p>
@@ -582,6 +641,9 @@ def render_chat_mode(client: BilgeClient) -> None:
                 Her mesaj önce <b>Python + Regex ön taramadan</b> geçer, ardından <b>BİLGE LLM</b> ile
                 karşılıklı sohbet halinde değerlendirilir.
             </p>
+            <a class="hf-badge-link" href="{HF_MODEL_URL}" target="_blank" rel="noopener noreferrer">
+                🤗 From Hugging Face: {HF_MODEL_ID}
+            </a>
         </div>
         """,
         unsafe_allow_html=True,
@@ -630,7 +692,7 @@ def render_chat_mode(client: BilgeClient) -> None:
 
 def render_report_mode(client: BilgeClient) -> None:
     st.markdown(
-        """
+        f"""
         <div class="hero-box">
             <h1>🔍 BİLGE Detaylı Oltalama ve Sosyal Mühendislik Raporu</h1>
             <p>
@@ -638,6 +700,9 @@ def render_report_mode(client: BilgeClient) -> None:
                 <b>(1) Python + Regex Teknik Ön Analiz</b>, <b>(2) BİLGE LLM JSON Değerlendirme</b> ve
                 <b>(3) Hibrit Korumalı Güvenli Ayrıştırıcı</b>.
             </p>
+            <a class="hf-badge-link" href="{HF_MODEL_URL}" target="_blank" rel="noopener noreferrer">
+                🤗 From Hugging Face: {HF_MODEL_ID}
+            </a>
         </div>
         """,
         unsafe_allow_html=True,
@@ -706,6 +771,17 @@ def main() -> None:
     # --- SIDEBAR (HER İKİ MODDA ORTAK) ---
     with st.sidebar:
         st.markdown("## 🛡️ BİLGE Dedektör")
+        st.markdown(
+            f"""
+            <a class="hf-sidebar-card" href="{HF_MODEL_URL}" target="_blank" rel="noopener noreferrer">
+                🤗 From Hugging Face:<br/><code>{HF_MODEL_ID}</code>
+            </a>
+            """,
+            unsafe_allow_html=True,
+        )
+        with st.expander("🤗 Model Referans Kodu (From Hugging Face)"):
+            st.markdown(f"**Resmi Model Deposu:** [{HF_MODEL_ID}]({HF_MODEL_URL})")
+            st.code(HF_REFERENCE_CODE, language="python")
 
         selected_mode = st.radio(
             "Çalışma Modu",

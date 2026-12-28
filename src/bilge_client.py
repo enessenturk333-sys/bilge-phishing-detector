@@ -47,6 +47,31 @@ CHAT_STOP_MARKERS = (
     "\n[Sistem Teknik Notu",
 )
 
+CHAT_REFUSAL_PATTERNS = (
+    r"lütfen\s+göndermeyin\w*",
+    r"bana\s+göndermeyin\w*",
+    r"buraya\s+göndermeyin\w*",
+    r"mesaj\w*\s+göndermeyin\w*",
+    r"bağlantı\w*\s+erişem\w*",
+    r"link\w*\s+erişem\w*",
+    r"site\w*\s+erişem\w*",
+    r"url['’]?ye\s+erişem\w*",
+    r"\berişemem\b|\berişemiyorum\b|\berişimim\s+yok\b",
+    r"\binceleyemem\b|\binceleyemiyorum\b|\banaliz\s+edemem\b|\bkontrol\s+edemem\b|\bdoğrulayamam\b",
+    r"bağlantıyı\s+açamam|tıklayamam",
+    r"kişisel\s+bilgi\w*\s+paylaşmayın\w*",
+    r"hassas\s+bilgi\w*\s+göndermeyin\w*",
+    r"bu\s+konuda\s+yardımcı\s+olamam|\byardımcı\s+olamam\b",
+)
+
+
+def is_chat_refusal(reply_text: str) -> bool:
+    """Base modelin şüpheli SMS/link analizini reddeden alakasız yanıt verip vermediğini tespit eder."""
+    if not isinstance(reply_text, str) or not reply_text.strip():
+        return True
+    lowered = tr_lower(reply_text)
+    return any(re.search(pattern, lowered) for pattern in CHAT_REFUSAL_PATTERNS)
+
 
 class BilgeAPIError(RuntimeError):
     """BİLGE REST API çağrısı sırasında oluşan kullanıcı dostu ağ veya protokol hatası."""
@@ -409,8 +434,21 @@ class BilgeClient:
             )
 
         cleaned = _clean_chat_reply(raw)
-        if not cleaned:
-            return _fallback_chat_reply(tech_findings)
+        has_risk_findings = isinstance(tech_findings, dict) and bool(
+            tech_findings.get("has_technical_findings")
+            or int(tech_findings.get("technical_risk_score", 0)) > 0
+            or tech_findings.get("prompt_injection_signals")
+        )
+
+        # Reddetme koruması: Model "lütfen göndermeyin / erişemem / inceleyemem" gibi
+        # alakasız reddetme yanıtı verirse, bunu ezip teknik bulgulara dayalı net analiz döndür.
+        if not cleaned or is_chat_refusal(cleaned):
+            if has_risk_findings:
+                return self._mock_chat(chat_history, tech_findings)
+            if not cleaned:
+                return _fallback_chat_reply(tech_findings)
+            return self._mock_chat(chat_history, tech_findings)
+
         return cleaned
 
     def _mock_chat(

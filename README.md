@@ -1,8 +1,10 @@
 # 🛡️ BİLGE Oltalama (Phishing) ve Sosyal Mühendislik Dedektörü
 
+[![From Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97%20From%20Hugging%20Face-BILGEM--AI%2FBilge--9B--base-FFD21E?style=for-the-badge)](https://huggingface.co/BILGEM-AI/Bilge-9B-base)
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/enessenturk333-sys/bilge-phishing-detector/blob/main/colab/bilge_colab_server.ipynb)
 
-🔗 **Doğrudan Google Colab T4 GPU Sunucusu:** [https://colab.research.google.com/github/enessenturk333-sys/bilge-phishing-detector/blob/main/colab/bilge_colab_server.ipynb](https://colab.research.google.com/github/enessenturk333-sys/bilge-phishing-detector/blob/main/colab/bilge_colab_server.ipynb)
+- 🤗 **From Hugging Face (Resmi Model):** [https://huggingface.co/BILGEM-AI/Bilge-9B-base](https://huggingface.co/BILGEM-AI/Bilge-9B-base)
+- 🚀 **Google Colab T4 GPU + Tek Tık Canlı Web Sitesi:** [https://colab.research.google.com/github/enessenturk333-sys/bilge-phishing-detector/blob/main/colab/bilge_colab_server.ipynb](https://colab.research.google.com/github/enessenturk333-sys/bilge-phishing-detector/blob/main/colab/bilge_colab_server.ipynb)
 
 TÜBİTAK BİLGEM **BİLGE Büyük Dil Modeli (LLM)** entegrasyonu ile geliştirilmiş, Türkçe SMS, e-posta ve anlık mesajlardaki oltalama (phishing), sosyal mühendislik ve Prompt Injection saldırılarını tespit eden **3 katmanlı hibrit** Python + Streamlit web uygulamasıdır.
 

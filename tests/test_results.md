@@ -1,6 +1,6 @@
 # BİLGE Oltalama ve Sosyal Mühendislik Dedektörü — Otomatik Test Sonuçları
 
-- **Test Tarihi:** 28.12.2026 04:44:05
+- **Test Tarihi:** 28.12.2026 17:11:31
 - **Çalışma Modu:** Akıllı Simülasyon (MOCK_MODE=true)
 - **Model Adı:** `bilge-llm`
 - **Başarı Oranı:** **12 / 12** (%100)
@@ -33,3 +33,4 @@
 | Hibrit çoklu kritik oltalama koruması | ✅ BAŞARILI | Düşük tahmin 20 -> Korumalı 100 (Kritik) |
 | Satır bazlı (Key-Value) prefill + çoklu şüpheli ifade | ✅ BAŞARILI | Puan=92, Taktik=3, İfade=2 |
 | Satır bazlı 90/100 + eksik yan alan + Türkçe anahtar | ✅ BAŞARILI | Puan=90, Seviye=Kritik, Tür=Oltalama (Phishing) / Sosyal Mühendislik |
+| Sohbet reddetme koruması (refusal -> teknik analiz) | ✅ BAŞARILI | Reddetme engellendi, analiz üretildi (810 karakter) |

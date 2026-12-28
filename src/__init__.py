@@ -19,6 +19,7 @@ from .bilge_client import (
     chat_with_bilge,
     check_api_health,
     derive_health_url,
+    is_chat_refusal,
     normalize_completions_url,
     run_full_analysis,
 )
@@ -36,6 +37,7 @@ __all__ = [
     "BilgeClient",
     "analyze_message",
     "chat_with_bilge",
+    "is_chat_refusal",
     "normalize_completions_url",
     "derive_health_url",
     "check_api_health",

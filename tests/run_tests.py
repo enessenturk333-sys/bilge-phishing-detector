@@ -24,7 +24,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.bilge_client import BilgeClient, run_full_analysis  # noqa: E402
+from src.bilge_client import BilgeClient, is_chat_refusal, run_full_analysis  # noqa: E402
 from src.parser import extract_first_json_object, parse_bilge_response  # noqa: E402
 from src.pre_analyzer import analyze_text  # noqa: E402
 
@@ -212,6 +212,30 @@ def verify_parser_resilience() -> List[Dict[str, Any]]:
                 f"Seviye={parsed_kv_partial.get('risk_seviyesi')}, "
                 f"Tür={parsed_kv_partial.get('saldiri_turu')}"
             ),
+        }
+    )
+
+    # 8. Sohbet reddetme koruması (canlı model "lütfen göndermeyin / erişemem" derse ezilip analiz döner)
+    refusal_sms = "PTT Kargo borcunuz var, hemen ödeyin: http://ptt-kargo-takip.xyz/odeme"
+    refusal_tf = analyze_text(refusal_sms)
+    live_sim_client = BilgeClient(mock_mode=False, api_url="http://127.0.0.1:8000")
+    live_sim_client._post_completion = (  # type: ignore[method-assign]
+        lambda prompt_text, *, temperature, max_tokens: (
+            "Üzgünüm, lütfen göndermeyin, bağlantıya erişemem ve inceleyemem."
+        )
+    )
+    overridden_reply = live_sim_client.chat(
+        [{"role": "user", "content": refusal_sms}], refusal_tf
+    )
+    checks.append(
+        {
+            "name": "Sohbet reddetme koruması (refusal -> teknik analiz)",
+            "passed": (
+                is_chat_refusal("Lütfen göndermeyin, bağlantıya erişemem.") is True
+                and not is_chat_refusal(overridden_reply)
+                and ("oltalama" in overridden_reply.lower() or "risk" in overridden_reply.lower())
+            ),
+            "detail": f"Reddetme engellendi, analiz üretildi ({len(overridden_reply)} karakter)",
         }
     )
 
