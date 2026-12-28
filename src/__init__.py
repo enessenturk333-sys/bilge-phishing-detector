@@ -23,6 +23,12 @@ from .bilge_client import (
     normalize_completions_url,
     run_full_analysis,
 )
+from .token_vault import (
+    TokenVault,
+    generate_random_pin,
+    mask_token,
+    verify_hf_token_online,
+)
 
 __all__ = [
     "analyze_text",
@@ -42,4 +48,8 @@ __all__ = [
     "derive_health_url",
     "check_api_health",
     "run_full_analysis",
+    "TokenVault",
+    "generate_random_pin",
+    "mask_token",
+    "verify_hf_token_online",
 ]

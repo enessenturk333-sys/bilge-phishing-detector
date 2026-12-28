@@ -1,6 +1,6 @@
 # BİLGE Oltalama ve Sosyal Mühendislik Dedektörü — Otomatik Test Sonuçları
 
-- **Test Tarihi:** 28.12.2026 17:11:31
+- **Test Tarihi:** 28.12.2026 17:23:25
 - **Çalışma Modu:** Akıllı Simülasyon (MOCK_MODE=true)
 - **Model Adı:** `bilge-llm`
 - **Başarı Oranı:** **12 / 12** (%100)
@@ -34,3 +34,8 @@
 | Satır bazlı (Key-Value) prefill + çoklu şüpheli ifade | ✅ BAŞARILI | Puan=92, Taktik=3, İfade=2 |
 | Satır bazlı 90/100 + eksik yan alan + Türkçe anahtar | ✅ BAŞARILI | Puan=90, Seviye=Kritik, Tür=Oltalama (Phishing) / Sosyal Mühendislik |
 | Sohbet reddetme koruması (refusal -> teknik analiz) | ✅ BAŞARILI | Reddetme engellendi, analiz üretildi (810 karakter) |
+| Token Kasası: Rastgele 6 haneli PIN ile şifreleme ve açma | ✅ BAŞARILI | PIN uzunluk=6, maske=hf_Te...6789 |
+| Token Kasası: Diskte düz metin token bulunmaması | ✅ BAŞARILI | token_vault.json yalnızca salt_b64 + Fernet şifreli veri içeriyor |
+| Token Kasası: Geçersiz PIN/token ve çakışan PIN reddi | ✅ BAŞARILI | 5 haneli, harfli, çakışan PIN ve geçersiz token reddedildi |
+| Token Kasası: 5 hatalı denemede 60 sn Brute-Force kilidi | ✅ BAŞARILI | Kilit aktif (kalan=60 sn) |
+| Token Kasası: Güvenli listeleme ve kayıt silme | ✅ BAŞARILI | Silme=True, kalan_kayıt=0 |

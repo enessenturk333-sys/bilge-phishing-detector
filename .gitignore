@@ -1,5 +1,7 @@
 # Ortam ve gizli anahtar dosyaları
 .env
+.vault/
+*token_vault*.json
 
 # Python sanal ortamları
 .venv/

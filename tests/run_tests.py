@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import sys
+import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List
@@ -27,6 +28,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from src.bilge_client import BilgeClient, is_chat_refusal, run_full_analysis  # noqa: E402
 from src.parser import extract_first_json_object, parse_bilge_response  # noqa: E402
 from src.pre_analyzer import analyze_text  # noqa: E402
+from src.token_vault import TokenVault  # noqa: E402
 
 TEST_CASES_PATH = Path(__file__).resolve().parent / "test_cases.json"
 TEST_RESULTS_MD_PATH = Path(__file__).resolve().parent / "test_results.md"
@@ -242,6 +244,101 @@ def verify_parser_resilience() -> List[Dict[str, Any]]:
     return checks
 
 
+def verify_token_vault() -> List[Dict[str, Any]]:
+    """6 haneli PIN destekli şifreli Token Kasası (PBKDF2+Fernet) birim testlerini çalıştırır."""
+    checks: List[Dict[str, Any]] = []
+    # Test için sahte sentetik token (gerçek HF token formatında olmayan, yalnızca birim testi amaçlı)
+    sample_token = "hf_" + "TestVaultSampleToken0123456789"
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        vault_file = Path(tmpdir) / "token_vault.json"
+        vault = TokenVault(vault_path=vault_file)
+
+        # 1. Rastgele 6 haneli PIN ile şifreleme ve geri açma
+        reg = vault.register_token(token=sample_token, pin=None, label="Enes")
+        pin = reg.get("pin", "")
+        unlocked = vault.unlock_with_pin(pin) if reg.get("ok") else {}
+        checks.append(
+            {
+                "name": "Token Kasası: Rastgele 6 haneli PIN ile şifreleme ve açma",
+                "passed": (
+                    reg.get("ok") is True
+                    and len(pin) == 6
+                    and pin.isdigit()
+                    and unlocked.get("ok") is True
+                    and unlocked.get("token") == sample_token
+                    and unlocked.get("label") == "Enes"
+                ),
+                "detail": f"PIN uzunluk={len(pin)}, maske={reg.get('masked_token')}",
+            }
+        )
+
+        # 2. Diskte ham token metninin kesinlikle geçmediğinin kontrolü
+        raw_disk_text = vault_file.read_text(encoding="utf-8")
+        checks.append(
+            {
+                "name": "Token Kasası: Diskte düz metin token bulunmaması",
+                "passed": (sample_token not in raw_disk_text) and ("encrypted_token" in raw_disk_text),
+                "detail": "token_vault.json yalnızca salt_b64 + Fernet şifreli veri içeriyor",
+            }
+        )
+
+        # 3. Geçersiz PIN (5 haneli / harfli), geçersiz token ve çakışan PIN reddi
+        bad_pin_short = vault.register_token(token=sample_token, pin="12345", label="Kısa")
+        bad_pin_alpha = vault.register_token(token=sample_token, pin="12ab56", label="Harfli")
+        bad_token = vault.register_token(token="gecersiz_token", pin="111111", label="Hatalı")
+        dup_pin = vault.register_token(token="hf_" + "AnotherSyntheticToken9876543210", pin=pin, label="Çakışan")
+        checks.append(
+            {
+                "name": "Token Kasası: Geçersiz PIN/token ve çakışan PIN reddi",
+                "passed": (
+                    bad_pin_short.get("ok") is False
+                    and bad_pin_alpha.get("ok") is False
+                    and bad_token.get("ok") is False
+                    and dup_pin.get("ok") is False
+                ),
+                "detail": "5 haneli, harfli, çakışan PIN ve geçersiz token reddedildi",
+            }
+        )
+
+        # 4. 5 ardışık hatalı PIN sonrası Brute-Force kilidi (60 sn)
+        wrong_pin = "000000" if pin != "000000" else "999999"
+        last_attempt: Dict[str, Any] = {}
+        for _ in range(5):
+            last_attempt = vault.unlock_with_pin(wrong_pin)
+        blocked_correct = vault.unlock_with_pin(pin)
+        checks.append(
+            {
+                "name": "Token Kasası: 5 hatalı denemede 60 sn Brute-Force kilidi",
+                "passed": (
+                    last_attempt.get("locked") is True
+                    and last_attempt.get("remaining_seconds", 0) > 0
+                    and blocked_correct.get("ok") is False
+                    and blocked_correct.get("locked") is True
+                ),
+                "detail": f"Kilit aktif (kalan={blocked_correct.get('remaining_seconds')} sn)",
+            }
+        )
+
+        # 5. list_entries sızıntı kontrolü ve kayıt silme
+        entries = vault.list_entries()
+        no_secret_leak = (
+            len(entries) == 1
+            and set(entries[0].keys()) == {"id", "label", "masked_token", "created_at"}
+        )
+        deleted = vault.delete_entry(reg["id"])
+        after_delete = vault.list_entries()
+        checks.append(
+            {
+                "name": "Token Kasası: Güvenli listeleme ve kayıt silme",
+                "passed": no_secret_leak and deleted is True and len(after_delete) == 0,
+                "detail": f"Silme={deleted}, kalan_kayıt={len(after_delete)}",
+            }
+        )
+
+    return checks
+
+
 def _truncate(text: str, width: int) -> str:
     return text if len(text) <= width else text[: width - 1] + "…"
 
@@ -392,24 +489,26 @@ def main() -> int:
             )
 
     parser_checks = verify_parser_resilience()
+    vault_checks = verify_token_vault()
+    all_unit_checks = parser_checks + vault_checks
     print("-" * 112, flush=True)
-    for chk in parser_checks:
+    for chk in all_unit_checks:
         print(
-            f" [Parser Kontrolü] {chk['name']}: {'GEÇTİ' if chk['passed'] else 'KALDI'} ({chk['detail']})",
+            f" [Güvenlik/Birim Kontrolü] {chk['name']}: {'GEÇTİ' if chk['passed'] else 'KALDI'} ({chk['detail']})",
             flush=True,
         )
 
     passed_scenarios = sum(1 for r in results if r["passed"])
-    passed_parser = sum(1 for c in parser_checks if c["passed"])
-    all_passed = (passed_scenarios == len(results)) and (passed_parser == len(parser_checks))
+    passed_unit = sum(1 for c in all_unit_checks if c["passed"])
+    all_passed = (passed_scenarios == len(results)) and (passed_unit == len(all_unit_checks))
 
-    markdown_report = generate_markdown_report(results, parser_checks, client)
+    markdown_report = generate_markdown_report(results, all_unit_checks, client)
     TEST_RESULTS_MD_PATH.write_text(markdown_report, encoding="utf-8")
 
     print("=" * 112, flush=True)
     print(
         f" ÖZET: {passed_scenarios}/{len(results)} senaryo testi geçti | "
-        f"{passed_parser}/{len(parser_checks)} ayrıştırıcı/hibrit kontrol geçti",
+        f"{passed_unit}/{len(all_unit_checks)} ayrıştırıcı/hibrit/kasa kontrolü geçti",
         flush=True,
     )
     print(f" Rapor oluşturuldu: {TEST_RESULTS_MD_PATH}", flush=True)

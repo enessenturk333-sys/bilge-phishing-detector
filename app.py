@@ -22,6 +22,7 @@ from src.bilge_client import (
     run_full_analysis,
 )
 from src.pre_analyzer import analyze_text
+from src.token_vault import TokenVault, verify_hf_token_online
 
 BASE_DIR = Path(__file__).resolve().parent
 HISTORY_FILE = BASE_DIR / "history.json"
@@ -206,6 +207,28 @@ def clear_report_input() -> None:
 def reset_chat() -> None:
     st.session_state["chat_messages"] = _initial_chat_messages()
     st.session_state["pending_chat_prompt"] = None
+
+
+def lock_vault_session() -> None:
+    """Aktif HF token'ını RAM'den (session_state) anında temizler."""
+    st.session_state["active_hf_token"] = None
+    st.session_state["active_hf_label"] = ""
+    st.session_state["active_hf_masked"] = ""
+    st.session_state["active_hf_verify"] = None
+    st.session_state["vault_feedback"] = ("info", "Oturum kilitlendi ve token RAM'den silindi.")
+
+
+def dismiss_pin_notice() -> None:
+    st.session_state["last_registered_pin_notice"] = None
+
+
+def delete_vault_profile(entry_id: str) -> None:
+    vault = TokenVault()
+    if vault.delete_entry(entry_id):
+        if st.session_state.get("active_hf_entry_id") == entry_id:
+            lock_vault_session()
+            st.session_state["active_hf_entry_id"] = ""
+        st.session_state["vault_feedback"] = ("info", "Kayıtlı PIN profili kasadan silindi.")
 
 
 def load_history_item(entry: Dict[str, Any]) -> None:
@@ -746,6 +769,13 @@ def main() -> None:
     inject_custom_css()
 
     default_client = BilgeClient()
+    vault = TokenVault()
+
+    # Bir önceki işlem sonrası güvenli alan sıfırlaması (widget'lar oluşmadan önce)
+    if st.session_state.pop("clear_vault_inputs", False):
+        st.session_state["vault_login_pin"] = ""
+        st.session_state["vault_reg_token"] = ""
+        st.session_state["vault_reg_pin"] = ""
 
     if "app_mode" not in st.session_state:
         st.session_state["app_mode"] = MODE_CHAT
@@ -767,6 +797,22 @@ def main() -> None:
         st.session_state["detected_remote_model"] = ""
     if "health_status" not in st.session_state:
         st.session_state["health_status"] = None
+    if "active_hf_token" not in st.session_state:
+        st.session_state["active_hf_token"] = None
+    if "active_hf_entry_id" not in st.session_state:
+        st.session_state["active_hf_entry_id"] = ""
+    if "active_hf_label" not in st.session_state:
+        st.session_state["active_hf_label"] = ""
+    if "active_hf_masked" not in st.session_state:
+        st.session_state["active_hf_masked"] = ""
+    if "active_hf_verify" not in st.session_state:
+        st.session_state["active_hf_verify"] = None
+    if "last_registered_pin_notice" not in st.session_state:
+        st.session_state["last_registered_pin_notice"] = None
+    if "vault_feedback" not in st.session_state:
+        st.session_state["vault_feedback"] = None
+    if "vault_reg_label" not in st.session_state:
+        st.session_state["vault_reg_label"] = "Varsayılan"
 
     # --- SIDEBAR (HER İKİ MODDA ORTAK) ---
     with st.sidebar:
@@ -788,6 +834,160 @@ def main() -> None:
             [MODE_CHAT, MODE_REPORT],
             key="app_mode",
         )
+
+        st.divider()
+        st.markdown("### 🔐 6 Haneli PIN — Hızlı Token Girişi")
+
+        if st.session_state.get("active_hf_token"):
+            active_lbl = st.session_state.get("active_hf_label", "Varsayılan")
+            active_msk = st.session_state.get("active_hf_masked", "hf_***")
+            st.success(f"✅ **Aktif:** {active_lbl} (`{active_msk}`)")
+            verify_info = st.session_state.get("active_hf_verify")
+            if isinstance(verify_info, dict):
+                if verify_info.get("ok"):
+                    st.caption(f"🤗 {verify_info.get('detail', 'Doğrulandı')}")
+                else:
+                    st.caption(f"⚠️ {verify_info.get('detail', 'Doğrulanamadı')}")
+
+            v_col1, v_col2 = st.columns(2)
+            with v_col1:
+                if st.button("🔍 HF Doğrula", key="vault_verify_btn", width="stretch"):
+                    with st.spinner("Doğrulanıyor..."):
+                        st.session_state["active_hf_verify"] = verify_hf_token_online(
+                            st.session_state["active_hf_token"],
+                            timeout=5,
+                        )
+                    st.rerun()
+            with v_col2:
+                st.button(
+                    "🚪 Kilitle",
+                    key="vault_lock_btn",
+                    width="stretch",
+                    help="Oturumu kilitle ve token'ı RAM'den sil",
+                    on_click=lock_vault_session,
+                )
+        else:
+            vault_submode = st.radio(
+                "Token Kasası İşlemi",
+                ["🔓 6 Haneli PIN ile Giriş", "➕ İlk Kurulum (Token Kaydet)"],
+                key="vault_submode",
+                label_visibility="collapsed",
+            )
+
+            if vault_submode == "🔓 6 Haneli PIN ile Giriş":
+                pin_input = st.text_input(
+                    "6 Haneli PIN",
+                    type="password",
+                    max_chars=6,
+                    key="vault_login_pin",
+                    placeholder="••••••",
+                )
+                verify_on_login = st.checkbox(
+                    "Girişte HF hesabını çevrimiçi doğrula",
+                    value=False,
+                    key="vault_verify_online_chk",
+                )
+                if st.button("🔓 Hızlı Giriş Yap", key="vault_unlock_btn", width="stretch"):
+                    res = vault.unlock_with_pin(pin_input)
+                    if res.get("ok"):
+                        st.session_state["active_hf_token"] = res["token"]
+                        st.session_state["active_hf_entry_id"] = res.get("id", "")
+                        st.session_state["active_hf_label"] = res["label"]
+                        st.session_state["active_hf_masked"] = res["masked_token"]
+                        st.session_state["active_hf_verify"] = (
+                            verify_hf_token_online(res["token"], timeout=5)
+                            if verify_on_login
+                            else None
+                        )
+                        st.session_state["vault_feedback"] = None
+                        st.session_state["clear_vault_inputs"] = True
+                        st.rerun()
+                    else:
+                        st.session_state["vault_feedback"] = ("error", res.get("error", "Giriş başarısız."))
+            else:
+                reg_label = st.text_input(
+                    "Kısa Etiket",
+                    key="vault_reg_label",
+                    placeholder="Örn: Enes",
+                )
+                reg_token = st.text_input(
+                    "Hugging Face Token (hf_...)",
+                    type="password",
+                    key="vault_reg_token",
+                    placeholder="hf_...",
+                )
+                auto_pin = st.checkbox(
+                    "Rastgele 6 Haneli PIN Üret",
+                    value=True,
+                    key="vault_auto_pin_chk",
+                )
+                custom_pin = ""
+                if not auto_pin:
+                    custom_pin = st.text_input(
+                        "6 Haneli PIN Belirle",
+                        type="password",
+                        max_chars=6,
+                        key="vault_reg_pin",
+                        placeholder="6 rakam (örn. 482910)",
+                    )
+                if st.button("🔐 Şifrele ve Kaydet", key="vault_register_btn", width="stretch"):
+                    res = vault.register_token(
+                        token=reg_token,
+                        pin=None if auto_pin else custom_pin,
+                        label=reg_label,
+                    )
+                    if res.get("ok"):
+                        st.session_state["last_registered_pin_notice"] = {
+                            "pin": res["pin"],
+                            "label": res["label"],
+                            "masked": res["masked_token"],
+                        }
+                        st.session_state["vault_feedback"] = None
+                        st.session_state["clear_vault_inputs"] = True
+                        st.rerun()
+                    else:
+                        st.session_state["vault_feedback"] = ("error", res.get("error", "Kayıt başarısız."))
+
+            pin_notice = st.session_state.get("last_registered_pin_notice")
+            if isinstance(pin_notice, dict):
+                st.success(
+                    f"🔑 **Token Şifrelendi ({pin_notice['label']})!**\n\n"
+                    f"6 Haneli PIN'iniz: **`{pin_notice['pin']}`**\n\n"
+                    f"Maskeli Token: `{pin_notice['masked']}`\n\n"
+                    "*(Bu PIN güvenlik için yalnızca bir kez gösterilir; lütfen not alın.)*"
+                )
+                st.button(
+                    "✅ PIN'i Not Aldım (Gizle)",
+                    key="dismiss_pin_notice_btn",
+                    width="stretch",
+                    on_click=dismiss_pin_notice,
+                )
+
+        vault_fb = st.session_state.get("vault_feedback")
+        if isinstance(vault_fb, tuple) and len(vault_fb) == 2:
+            fb_kind, fb_msg = vault_fb
+            if fb_kind == "error":
+                st.error(f"❌ {fb_msg}")
+            else:
+                st.info(f"ℹ️ {fb_msg}")
+
+        vault_entries = vault.list_entries()
+        if vault_entries:
+            with st.expander(f"📋 Kayıtlı PIN Profilleri ({len(vault_entries)})"):
+                for entry in vault_entries:
+                    p_col1, p_col2 = st.columns([3, 1])
+                    with p_col1:
+                        st.markdown(
+                            f"**{entry['label']}**  \n`{entry['masked_token']}` · {entry['created_at']}"
+                        )
+                    with p_col2:
+                        st.button(
+                            "🗑️",
+                            key=f"del_vault_{entry['id']}",
+                            help=f"{entry['label']} profilini sil",
+                            on_click=delete_vault_profile,
+                            args=(entry["id"],),
+                        )
 
         st.divider()
         st.markdown("### ⚙️ BİLGE Bağlantı Ayarları")
