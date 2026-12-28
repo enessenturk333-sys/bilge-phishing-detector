@@ -158,6 +158,63 @@ def verify_parser_resilience() -> List[Dict[str, Any]]:
         }
     )
 
+    # 6. Satır bazlı (Key-Value) ayrıştırıcı: Prefill'li doğrudan sayı başlangıcı + çoklu SUPHELI_IFADE
+    kv_prefill_payload = (
+        " 92\n"
+        "RISK_SEVIYESI: Kritik\n"
+        "SALDIRI_TURU: Sahte Kargo Dolandırıcılığı\n"
+        "TAKTIKLER: Yapay Aciliyet, Sahte Otorite; Ön Ödeme Tuzağı\n"
+        "SUPHELI_IFADE: 24 saat içinde ödeyin: http://ptt-onay.xyz/al -> Sahte .xyz link ile aciliyet kuruyor\n"
+        "SUPHELI_IFADE: Gönderiniz iade edilecek — Panik yaratma baskısı\n"
+        "ONERILEN_AKSIYON: Bağlantıya tıklamayın ve resmi PTT uygulamasını kullanın.\n"
+        "###\n"
+        "Mesaj: Fazla devam metni"
+    )
+    parsed_kv_prefill = parse_bilge_response(kv_prefill_payload)
+    checks.append(
+        {
+            "name": "Satır bazlı (Key-Value) prefill + çoklu şüpheli ifade",
+            "passed": (
+                parsed_kv_prefill.get("parse_hatasi") is False
+                and parsed_kv_prefill.get("risk_puani") == 92
+                and parsed_kv_prefill.get("risk_seviyesi") == "Kritik"
+                and len(parsed_kv_prefill.get("sosyal_muhendislik_taktikleri", [])) == 3
+                and len(parsed_kv_prefill.get("supheli_cumleler", [])) == 2
+                and "http://ptt-onay.xyz/al" in parsed_kv_prefill["supheli_cumleler"][0]["cumle"]
+            ),
+            "detail": (
+                f"Puan={parsed_kv_prefill.get('risk_puani')}, "
+                f"Taktik={len(parsed_kv_prefill.get('sosyal_muhendislik_taktikleri', []))}, "
+                f"İfade={len(parsed_kv_prefill.get('supheli_cumleler', []))}"
+            ),
+        }
+    )
+
+    # 7. Satır bazlı (Key-Value) ayrıştırıcı: 90/100 (Kritik) formatı + eksik yan alan + Türkçe anahtarlar
+    kv_partial_tr_payload = (
+        "RİSK_PUANI: 90/100 (Kritik)\n"
+        "ŞÜPHELİ_İFADE: Kartınız bloke olacak : Korku ve aciliyet baskısı\n"
+        "ÖNERİLEN_AKSİYON: Bankanızı resmi numaradan arayın."
+    )
+    parsed_kv_partial = parse_bilge_response(kv_partial_tr_payload)
+    checks.append(
+        {
+            "name": "Satır bazlı 90/100 + eksik yan alan + Türkçe anahtar",
+            "passed": (
+                parsed_kv_partial.get("parse_hatasi") is False
+                and parsed_kv_partial.get("risk_puani") == 90
+                and parsed_kv_partial.get("risk_seviyesi") == "Kritik"
+                and bool(parsed_kv_partial.get("saldiri_turu"))
+                and len(parsed_kv_partial.get("supheli_cumleler", [])) == 1
+            ),
+            "detail": (
+                f"Puan={parsed_kv_partial.get('risk_puani')}, "
+                f"Seviye={parsed_kv_partial.get('risk_seviyesi')}, "
+                f"Tür={parsed_kv_partial.get('saldiri_turu')}"
+            ),
+        }
+    )
+
     return checks
 
 
@@ -302,6 +359,13 @@ def main() -> int:
             f"{status_str}",
             flush=True,
         )
+        if not passed:
+            raw_snippet = repr(str(bundle.get("raw_response", ""))[:250])
+            print(
+                f"   ↳ [HATA AYIKLAMA {record['id']}] beklenen=[{case['min_score']}-{case['max_score']}], "
+                f"parse_hatasi={parse_err}, blocked={blocked}, ham_yanit[:250]={raw_snippet}",
+                flush=True,
+            )
 
     parser_checks = verify_parser_resilience()
     print("-" * 112, flush=True)

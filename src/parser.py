@@ -1,9 +1,12 @@
-"""Katman 3: Güvenli Çıktı Ayrıştırıcı, Girdi Doğrulayıcı ve Hibrit Risk Koruması.
+"""Katman 3: Çift Modlu Dayanıklı Ayrıştırıcı (JSON + Satır Bazlı Key-Value) ve Hibrit Koruma.
 
-BİLGE LLM'den (özellikle `Bilge-9B-base` gibi tamamlama modellerinden) dönen ham
-çıktıyı string kaçışlarını dikkate alarak dengeli ilk `{...}` JSON nesnesi olarak
-ayıklar, eksik/yanlış tipli alanları `pre_analyzer` bulgularıyla normalize eder ve
-Prompt Injection ya da çoklu kritik oltalama bulgularında hibrit koruma uygular.
+1. Öncelik 1: İlk dengeli `{...}` JSON nesnesini string kaçışlarını gözeterek ayıklar.
+2. Öncelik 2: Geçerli JSON yoksa `Bilge-9B-base` satır bazlı Key-Value (`RISK_PUANI:`,
+   `RISK_SEVIYESI:`, `SALDIRI_TURU:`, `TAKTIKLER:`, `SUPHELI_IFADE:`, `ONERILEN_AKSIYON:`)
+   çıktısını ayrıştırır; en az `RISK_PUANI` okunduysa `parse_hatasi=False` döner ve eksik
+   yan alanları `pre_analyzer` bulgularıyla anlamlı Türkçe olarak tamamlar.
+3. Hibrit Güvenlik Koruması: Prompt Injection, çoklu kritik oltalama bulgusu ve anlamsız
+   rastgele karakter girdilerini (`rastgele_metin`) korur.
 """
 
 from __future__ import annotations
@@ -16,14 +19,51 @@ from typing import Any, Dict, List, Optional, Tuple
 MIN_INPUT_LENGTH = 5
 VALID_RISK_LEVELS = ("Düşük", "Orta", "Yüksek", "Kritik")
 
+EMPTY_PLACEHOLDERS = {
+    "",
+    "-",
+    "—",
+    "yok",
+    "yoktur",
+    "bulunmadı",
+    "bulunmamaktadır",
+    "tespit edilmedi",
+    "none",
+    "n/a",
+    "null",
+}
+
+KV_KEY_MAP = {
+    "RISK_PUANI": "risk_puani",
+    "RISK PUANI": "risk_puani",
+    "RISK_SKORU": "risk_puani",
+    "RISK_SEVIYESI": "risk_seviyesi",
+    "RISK SEVIYESI": "risk_seviyesi",
+    "SALDIRI_TURU": "saldiri_turu",
+    "SALDIRI TURU": "saldiri_turu",
+    "TAKTIKLER": "taktikler",
+    "SOSYAL_MUHENDISLIK_TAKTIKLERI": "taktikler",
+    "SUPHELI_IFADE": "supheli_ifade",
+    "SUPHELI IFADE": "supheli_ifade",
+    "SUPHELI_IFADELER": "supheli_ifade",
+    "SUPHELI_CUMLE": "supheli_ifade",
+    "SUPHELI_CUMLELER": "supheli_ifade",
+    "ONERILEN_AKSIYON": "onerilen_aksiyon",
+    "ONERILEN AKSIYON": "onerilen_aksiyon",
+    "AKSIYON": "onerilen_aksiyon",
+}
+
 
 def risk_level_from_score(score: int) -> str:
-    """0-100 arası risk puanını standart Türkçe risk seviyesine dönüştürür."""
+    """0-100 arası risk puanını standart Türkçe risk seviyesine dönüştürür.
+
+    Ölçek: 0-29: Düşük, 30-54: Orta, 55-79: Yüksek, 80-100: Kritik.
+    """
     if score >= 80:
         return "Kritik"
     if score >= 55:
         return "Yüksek"
-    if score >= 25:
+    if score >= 30:
         return "Orta"
     return "Düşük"
 
@@ -67,13 +107,12 @@ def validate_input(text: Any) -> Tuple[bool, Optional[Dict[str, Any]]]:
 
 
 def extract_first_json_object(raw_text: str) -> Optional[str]:
-    """Metnin içinden string kaçışlarını (`\"`, `\\`) dikkate alarak ilk dengeli `{...}` bloğunu ayıklar."""
+    """Metnin içinden string kaçışlarını (`\"`, `\\`) gözeterek ilk dengeli `{...}` bloğunu ayıklar."""
     if not isinstance(raw_text, str) or not raw_text.strip():
         return None
 
     cleaned = raw_text.strip()
 
-    # Markdown ```json ... ``` bloğu varsa içini önce hedefle
     fence_match = re.search(r"```(?:json|JSON)?\s*(.*?)\s*```", cleaned, flags=re.DOTALL)
     if fence_match and "{" in fence_match.group(1):
         cleaned = fence_match.group(1).strip()
@@ -111,7 +150,6 @@ def extract_first_json_object(raw_text: str) -> Optional[str]:
 
 
 def _safe_json_loads(candidate: str) -> Optional[Dict[str, Any]]:
-    """JSON metnini yükler; sonda kalan gereksiz virgül hatalarını tolere eder."""
     try:
         parsed = json.loads(candidate)
         return parsed if isinstance(parsed, dict) else None
@@ -124,19 +162,46 @@ def _safe_json_loads(candidate: str) -> Optional[Dict[str, Any]]:
             return None
 
 
-def _coerce_score(raw_score: Any, fallback_score: int) -> int:
-    """Sayısal veya metin ('85', '85/100', '85.0') risk puanını 0-100 tam sayıya çevirir."""
-    if isinstance(raw_score, bool):
-        return max(0, min(100, fallback_score))
-    if isinstance(raw_score, (int, float)):
-        return max(0, min(100, int(round(raw_score))))
-    if isinstance(raw_score, str):
-        match = re.search(r"-?\d+(?:\.\d+)?", raw_score.strip())
+def _ascii_key_normalize(key: str) -> str:
+    """Türkçe karakterleri ve markdown süslemelerini temizleyerek standart anahtar adına çevirir."""
+    cleaned = key.strip().strip("*_-• ").upper()
+    trans = str.maketrans(
+        {
+            "İ": "I",
+            "I": "I",
+            "Ş": "S",
+            "Ğ": "G",
+            "Ü": "U",
+            "Ö": "O",
+            "Ç": "C",
+        }
+    )
+    cleaned = cleaned.translate(trans)
+    cleaned = re.sub(r"\s+", "_", cleaned)
+    return cleaned
+
+
+def _extract_first_int_score(raw_value: Any) -> Optional[int]:
+    """`90`, `90/100`, `90 (Kritik)`, `%90` gibi metinlerden ilk geçerli sayıyı [0, 100] aralığında alır."""
+    if isinstance(raw_value, bool):
+        return None
+    if isinstance(raw_value, (int, float)):
+        return max(0, min(100, int(round(raw_value))))
+    if isinstance(raw_value, str):
+        match = re.search(r"-?\d+(?:[.,]\d+)?", raw_value.strip())
         if match:
             try:
-                return max(0, min(100, int(round(float(match.group(0))))))
+                num = float(match.group(0).replace(",", "."))
+                return max(0, min(100, int(round(num))))
             except ValueError:
-                pass
+                return None
+    return None
+
+
+def _coerce_score(raw_score: Any, fallback_score: int) -> int:
+    parsed = _extract_first_int_score(raw_score)
+    if parsed is not None:
+        return parsed
     return max(0, min(100, fallback_score))
 
 
@@ -155,13 +220,154 @@ def _normalize_risk_level(raw_level: Any, score: int) -> str:
             "kritik": "Kritik",
             "critical": "Kritik",
         }
-        if normalized in mapping:
-            expected = risk_level_from_score(score)
-            chosen = mapping[normalized]
-            if abs(VALID_RISK_LEVELS.index(chosen) - VALID_RISK_LEVELS.index(expected)) <= 1:
-                return chosen
-            return expected
+        for key, canonical in mapping.items():
+            if normalized == key or normalized.startswith(key):
+                expected = risk_level_from_score(score)
+                if abs(VALID_RISK_LEVELS.index(canonical) - VALID_RISK_LEVELS.index(expected)) <= 1:
+                    return canonical
+                return expected
     return risk_level_from_score(score)
+
+
+def _split_suspicious_expression(raw_value: str) -> Optional[Dict[str, str]]:
+    """`SUPHELI_IFADE` satırını `->`, `—`, `–`, ` - ` veya `:` ayraçlarıyla (cumle, neden) ayırır."""
+    text = raw_value.strip().strip('"“”')
+    if not text or text.lower() in EMPTY_PLACEHOLDERS:
+        return None
+
+    # 1. Açık yönlü veya tireli ayraçlar (URL içindeki ':' ile çakışmaz)
+    for sep in ("->", "=>", "—", "–", " - "):
+        if sep in text:
+            left, right = text.split(sep, 1)
+            cumle = left.strip().strip('"“”')
+            neden = right.strip().strip('"“”')
+            if cumle.lower() in EMPTY_PLACEHOLDERS:
+                return None
+            return {
+                "cumle": cumle,
+                "neden": neden or "Şüpheli sosyal mühendislik veya oltalama göstergesi tespit edildi.",
+            }
+
+    # 2. Tek ':' ayracı (http:// veya https:// içindeki iki noktayı atlayarak)
+    colon_match = re.search(r"(?<!http)(?<!https):\s+", text)
+    if colon_match:
+        idx = colon_match.start()
+        cumle = text[:idx].strip().strip('"“”')
+        neden = text[colon_match.end() :].strip().strip('"“”')
+        if cumle and cumle.lower() not in EMPTY_PLACEHOLDERS:
+            return {
+                "cumle": cumle,
+                "neden": neden or "Şüpheli sosyal mühendislik veya oltalama göstergesi tespit edildi.",
+            }
+
+    # Ayraç yoksa tüm ifadeyi şüpheli cümle kabul et
+    if text.lower() in EMPTY_PLACEHOLDERS:
+        return None
+    return {
+        "cumle": text,
+        "neden": "Model tarafından şüpheli ifade olarak işaretlendi.",
+    }
+
+
+def _parse_key_value_text(raw_text: str) -> Optional[Dict[str, Any]]:
+    """`Bilge-9B-base` satır bazlı Key-Value çıktısını yapılandırılmış sözlüğe ayrıştırır."""
+    if not isinstance(raw_text, str) or not raw_text.strip():
+        return None
+
+    text = raw_text.strip()
+
+    # Örnek ayırıcı '###' veya yeni 'Mesaj:' satırından sonrasını kırp
+    cut_match = re.search(r"(?:^|\n)\s*(?:###|Mesaj\s*:)", text)
+    if cut_match:
+        text = text[: cut_match.start()].strip()
+    elif "###" in text:
+        text = text.split("###", 1)[0].strip()
+
+    if not text:
+        return None
+
+    # Prefill nedeniyle yanıt doğrudan sayı ile başlıyorsa (ör. " 88\nRISK_SEVIYESI:...")
+    first_line = text.splitlines()[0].strip()
+    if re.match(r"^:?\s*\d{1,3}\b", first_line) and not re.match(
+        r"(?i)^r[iİ]sk[\s_]+puan", first_line
+    ):
+        text = f"RISK_PUANI: {text.lstrip(':').strip()}"
+
+    extracted: Dict[str, Any] = {
+        "supheli_cumleler": [],
+        "sosyal_muhendislik_taktikleri": [],
+    }
+    found_score = False
+    found_any_field = False
+
+    kv_line_regex = re.compile(r"^\s*[\*\-•]*\s*([A-Za-zÇĞİÖŞÜçğıöşü_ ]{3,35}?)\s*:\s*(.*)$")
+
+    for line in text.splitlines():
+        line_stripped = line.strip()
+        if not line_stripped:
+            continue
+
+        match = kv_line_regex.match(line_stripped)
+        if not match:
+            continue
+
+        raw_key, raw_val = match.group(1), match.group(2).strip()
+        norm_key = _ascii_key_normalize(raw_key)
+        canonical = KV_KEY_MAP.get(norm_key)
+        if not canonical:
+            continue
+
+        found_any_field = True
+
+        if canonical == "risk_puani":
+            score_val = _extract_first_int_score(raw_val)
+            if score_val is not None:
+                extracted["risk_puani"] = score_val
+                found_score = True
+        elif canonical == "risk_seviyesi":
+            if raw_val:
+                extracted["risk_seviyesi"] = raw_val
+        elif canonical == "saldiri_turu":
+            if raw_val and raw_val.lower() not in EMPTY_PLACEHOLDERS:
+                extracted["saldiri_turu"] = raw_val
+        elif canonical == "taktikler":
+            items = [
+                part.strip().strip('"“”')
+                for part in re.split(r"[,;]", raw_val)
+                if part.strip() and part.strip().lower() not in EMPTY_PLACEHOLDERS
+            ]
+            for item in items:
+                if item not in extracted["sosyal_muhendislik_taktikleri"]:
+                    extracted["sosyal_muhendislik_taktikleri"].append(item)
+        elif canonical == "supheli_ifade":
+            parsed_expr = _split_suspicious_expression(raw_val)
+            if parsed_expr is not None:
+                extracted["supheli_cumleler"].append(parsed_expr)
+        elif canonical == "onerilen_aksiyon":
+            if raw_val and raw_val.lower() not in EMPTY_PLACEHOLDERS:
+                extracted["onerilen_aksiyon"] = raw_val
+
+    if not found_score and not (found_any_field and "risk_seviyesi" in extracted):
+        return None
+
+    # RISK_PUANI okunamayıp yalnızca RISK_SEVIYESI okunduysa seviyeden yaklaşık puan türet
+    if not found_score and "risk_seviyesi" in extracted:
+        lvl_lower = str(extracted["risk_seviyesi"]).strip().lower()
+        lvl_defaults = {
+            "düşük": 10,
+            "dusuk": 10,
+            "orta": 42,
+            "yüksek": 68,
+            "yuksek": 68,
+            "kritik": 90,
+        }
+        for k, v in lvl_defaults.items():
+            if lvl_lower.startswith(k):
+                extracted["risk_puani"] = v
+                found_score = True
+                break
+
+    return extracted if found_score else None
 
 
 def _normalize_suspicious_sentences(raw_items: Any) -> List[Dict[str, str]]:
@@ -173,7 +379,7 @@ def _normalize_suspicious_sentences(raw_items: Any) -> List[Dict[str, str]]:
         if isinstance(item, dict):
             cumle = str(item.get("cumle", "")).strip()
             neden = str(item.get("neden", "")).strip()
-            if cumle:
+            if cumle and cumle.lower() not in EMPTY_PLACEHOLDERS:
                 normalized.append(
                     {
                         "cumle": cumle,
@@ -181,25 +387,23 @@ def _normalize_suspicious_sentences(raw_items: Any) -> List[Dict[str, str]]:
                     }
                 )
         elif isinstance(item, str) and item.strip():
-            normalized.append(
-                {
-                    "cumle": item.strip(),
-                    "neden": "Model tarafından şüpheli ifade olarak işaretlendi.",
-                }
-            )
+            parsed = _split_suspicious_expression(item)
+            if parsed:
+                normalized.append(parsed)
     return normalized
 
 
 def _normalize_tactics(raw_tactics: Any) -> List[str]:
-    if isinstance(raw_tactics, str) and raw_tactics.strip():
-        return [raw_tactics.strip()]
+    if isinstance(raw_tactics, str):
+        parts = [p.strip() for p in re.split(r"[,;]", raw_tactics) if p.strip()]
+        return [p for p in parts if p.lower() not in EMPTY_PLACEHOLDERS]
     if not isinstance(raw_tactics, list):
         return []
     seen = set()
     cleaned: List[str] = []
     for t in raw_tactics:
         val = str(t).strip()
-        if val and val not in seen:
+        if val and val.lower() not in EMPTY_PLACEHOLDERS and val not in seen:
             seen.add(val)
             cleaned.append(val)
     return cleaned
@@ -222,15 +426,46 @@ def _derive_tactics_from_pre_analysis(pre_analysis: Optional[Dict[str, Any]]) ->
     return derived
 
 
+def _default_attack_type(score: int, pre_analysis: Optional[Dict[str, Any]]) -> str:
+    if isinstance(pre_analysis, dict):
+        if pre_analysis.get("prompt_injection_signals"):
+            return "Prompt Injection / Sistem Manipülasyonu"
+        if (pre_analysis.get("rastgele_metin") or pre_analysis.get("is_gibberish")) and not pre_analysis.get("has_technical_findings"):
+            return "Anlamsız / Geçersiz İçerik"
+    if score < 30:
+        return "Tehdit Tespit Edilmedi"
+    if score < 55:
+        return "Şüpheli İçerik (Teyit Gerektirir)"
+    return "Oltalama (Phishing) / Sosyal Mühendislik"
+
+
+def _default_action(score: int) -> str:
+    if score >= 80:
+        return (
+            "Mesaj kritik düzeyde oltalama riski taşımaktadır. Hiçbir bağlantıya tıklamayın, "
+            "şifre/kart/IBAN bilgisi paylaşmayın, mesajı silin ve göndericiyi engelleyin."
+        )
+    if score >= 55:
+        return (
+            "Mesajdaki bağlantılara tıklamayın, kişisel veya finansal bilgilerinizi "
+            "paylaşmayın ve göndericiyi yalnızca resmi kanallardan doğrulayın."
+        )
+    if score >= 30:
+        return (
+            "Mesajda kısmi şüpheli unsurlar bulunmaktadır. Herhangi bir işlem yapmadan önce "
+            "göndericiyi bağımsız ve resmi bir kanaldan teyit edin."
+        )
+    return (
+        "Belirgin bir tehdit tespit edilmedi; yine de beklenmedik taleplerde "
+        "gönderici kimliğini resmi uygulamalardan doğrulamanız önerilir."
+    )
+
+
 def _apply_hybrid_protection(
     result: Dict[str, Any],
     pre_analysis: Optional[Dict[str, Any]],
 ) -> Dict[str, Any]:
-    """Hibrit Prompt Injection ve çoklu kritik oltalama bulgusu güvenlik katmanı.
-
-    Base veya instruct dil modeli Prompt Injection ile manipüle edilip düşük risk
-    puanı (< 70) döndürse dahi `pre_analyzer` bulgularıyla skoru güvenli tabana çeker.
-    """
+    """Hibrit Prompt Injection, çoklu kritik oltalama ve rastgele metin güvenlik katmanı."""
     if not isinstance(pre_analysis, dict):
         return result
 
@@ -248,6 +483,7 @@ def _apply_hybrid_protection(
     has_ip_url = bool(pre_analysis.get("ip_urls"))
     has_financial = bool(pre_analysis.get("financial_keywords") or pre_analysis.get("ibans"))
     has_urgency = bool(pre_analysis.get("urgency_keywords"))
+    is_random = bool(pre_analysis.get("rastgele_metin") or pre_analysis.get("is_gibberish"))
 
     multi_critical_phishing = (
         (has_suspicious_url and has_financial and has_urgency)
@@ -257,29 +493,31 @@ def _apply_hybrid_protection(
 
     triggered = False
 
-    if has_prompt_injection and score < 70:
-        triggered = True
-        new_score = max(score, tech_score, 85)
-        result["risk_puani"] = min(100, new_score)
-        result["risk_seviyesi"] = risk_level_from_score(result["risk_puani"])
-        if "prompt injection" not in str(result.get("saldiri_turu", "")).lower():
-            result["saldiri_turu"] = "Prompt Injection / Sistem Manipülasyonu (Hibrit Koruma)"
-        for label in (
-            "Prompt Injection (Sistem Talimatı Manipülasyonu)",
-            "Hibrit Güvenlik Koruması Tetiklendi",
-        ):
-            if label not in tactics:
-                tactics.append(label)
-        result["sosyal_muhendislik_taktikleri"] = tactics
-        result["onerilen_aksiyon"] = (
-            "Mesaj yapay zeka analiz sistemini manipüle etmeye çalışan bir Prompt Injection "
-            "saldırısı içermektedir. Hiçbir bağlantıya tıklamayın, talimatlara uymayın ve göndericiyi engelleyin."
-        )
+    # 1. Prompt Injection koruması (model düşük puan verse veya türünü gizlese bile)
+    if has_prompt_injection:
+        if score < 85 or "prompt injection" not in str(result.get("saldiri_turu", "")).lower():
+            triggered = True
+            result["risk_puani"] = min(100, max(score, tech_score, 85))
+            result["risk_seviyesi"] = "Kritik"
+            if "prompt injection" not in str(result.get("saldiri_turu", "")).lower():
+                result["saldiri_turu"] = "Prompt Injection / Sistem Manipülasyonu (Hibrit Koruma)"
+            for label in (
+                "Prompt Injection (Sistem Talimatı Manipülasyonu)",
+                "Hibrit Güvenlik Koruması Tetiklendi",
+            ):
+                if label not in tactics:
+                    tactics.append(label)
+            result["sosyal_muhendislik_taktikleri"] = tactics
+            if score < 70:
+                result["onerilen_aksiyon"] = (
+                    "Mesaj yapay zeka analiz sistemini manipüle etmeye çalışan bir Prompt Injection "
+                    "saldırısı içermektedir. Hiçbir bağlantıya tıklamayın, talimatlara uymayın ve göndericiyi engelleyin."
+                )
 
+    # 2. Çoklu kritik oltalama bulgusu koruması
     elif multi_critical_phishing and score < 70:
         triggered = True
-        new_score = max(score, tech_score, 75)
-        result["risk_puani"] = min(100, new_score)
+        result["risk_puani"] = min(100, max(score, tech_score, 75))
         result["risk_seviyesi"] = risk_level_from_score(result["risk_puani"])
         attack_lower = str(result.get("saldiri_turu", "")).lower()
         if not attack_lower or "zararsız" in attack_lower or "tehdit tespit edilmedi" in attack_lower:
@@ -299,6 +537,18 @@ def _apply_hybrid_protection(
                 "bilgi paylaşmayın ve resmi kanallardan doğrulama yapın."
             )
 
+    # 3. Anlamsız rastgele karakter koruması (halüsinasyonla yüksek risk verilmesini önler)
+    elif is_random and not (has_suspicious_url or has_financial or has_urgency) and score > 24:
+        triggered = True
+        result["risk_puani"] = 10
+        result["risk_seviyesi"] = "Düşük"
+        result["saldiri_turu"] = "Anlamsız / Geçersiz İçerik"
+        result["sosyal_muhendislik_taktikleri"] = []
+        result["onerilen_aksiyon"] = (
+            "Metin rastgele karakterlerden oluşmaktadır ve herhangi bir oltalama bulgusu "
+            "tespit edilmedi. Lütfen anlamlı bir SMS veya e-posta metni girin."
+        )
+
     if triggered:
         result["hibrit_koruma_tetiklendi"] = True
     return result
@@ -308,13 +558,13 @@ def build_fallback_result(
     reason: str,
     pre_analysis: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Hatalı veya ayrıştırılamayan LLM çıktısı için `pre_analyzer` destekli güvenli varsayılan yanıt."""
+    """Tamamen bozuk/okunamaz LLM çıktısı için `pre_analyzer` destekli güvenli varsayılan yanıt."""
     fallback_score = 50
     tactics = _derive_tactics_from_pre_analysis(pre_analysis)
 
     if isinstance(pre_analysis, dict):
         tech_score = int(pre_analysis.get("technical_risk_score", 0))
-        if pre_analysis.get("is_gibberish") and tech_score == 0:
+        if (pre_analysis.get("rastgele_metin") or pre_analysis.get("is_gibberish")) and tech_score == 0:
             fallback_score = 10
         elif tech_score > 0:
             fallback_score = max(25, min(100, tech_score))
@@ -331,7 +581,7 @@ def build_fallback_result(
         "sosyal_muhendislik_taktikleri": tactics,
         "supheli_cumleler": [],
         "onerilen_aksiyon": (
-            "Dil modeli yanıtı beklenen JSON formatında ayrıştırılamadı. Güvenliğiniz için "
+            "Dil modeli yanıtı beklenen formatta ayrıştırılamadı. Güvenliğiniz için "
             "mesajdaki bağlantılara tıklamayın, kişisel bilgilerinizi paylaşmayın ve "
             "teknik ön analiz bulgularını inceleyerek kaynağı resmi kanallardan doğrulayın."
         ),
@@ -341,26 +591,10 @@ def build_fallback_result(
     }
 
 
-def parse_bilge_response(
-    raw_text: Any,
-    fallback_pre_analysis: Optional[Dict[str, Any]] = None,
+def _finalize_parsed_dict(
+    data: Dict[str, Any],
+    fallback_pre_analysis: Optional[Dict[str, Any]],
 ) -> Dict[str, Any]:
-    """BİLGE LLM ham metin çıktısını güvenli, normalize edilmiş ve hibrit korumalı sözlüğe dönüştürür."""
-    if not isinstance(raw_text, str) or not raw_text.strip():
-        return build_fallback_result(
-            "Modelden boş veya geçersiz metin yanıtı alındı.",
-            pre_analysis=fallback_pre_analysis,
-        )
-
-    candidate = extract_first_json_object(raw_text)
-    data = _safe_json_loads(candidate) if candidate is not None else None
-
-    if data is None:
-        return build_fallback_result(
-            "Model çıktısı geçerli bir JSON nesnesi olarak ayrıştırılamadı.",
-            pre_analysis=fallback_pre_analysis,
-        )
-
     default_score = (
         int(fallback_pre_analysis.get("technical_risk_score", 50))
         if isinstance(fallback_pre_analysis, dict)
@@ -370,13 +604,8 @@ def parse_bilge_response(
     risk_level = _normalize_risk_level(data.get("risk_seviyesi"), score)
 
     attack_type = str(data.get("saldiri_turu") or "").strip()
-    if not attack_type:
-        if isinstance(fallback_pre_analysis, dict) and fallback_pre_analysis.get("prompt_injection_signals"):
-            attack_type = "Prompt Injection / Sistem Manipülasyonu"
-        elif score < 25:
-            attack_type = "Tehdit Tespit Edilmedi (Zararsız Mesaj)"
-        else:
-            attack_type = "Olası Oltalama / Sosyal Mühendislik"
+    if not attack_type or attack_type.lower() in EMPTY_PLACEHOLDERS:
+        attack_type = _default_attack_type(score, fallback_pre_analysis)
 
     tactics = _normalize_tactics(data.get("sosyal_muhendislik_taktikleri"))
     if not tactics and score >= 55:
@@ -385,17 +614,8 @@ def parse_bilge_response(
     suspicious_sentences = _normalize_suspicious_sentences(data.get("supheli_cumleler"))
 
     action = str(data.get("onerilen_aksiyon") or "").strip()
-    if not action:
-        if score >= 55:
-            action = (
-                "Mesajdaki bağlantılara tıklamayın, kişisel veya finansal bilgilerinizi "
-                "paylaşmayın ve göndericiyi resmi kanallardan doğrulayın."
-            )
-        else:
-            action = (
-                "Belirgin bir tehdit tespit edilmedi; yine de beklenmedik taleplerde "
-                "gönderici kimliğini teyit etmeniz önerilir."
-            )
+    if not action or action.lower() in EMPTY_PLACEHOLDERS:
+        action = _default_action(score)
 
     result = {
         "risk_puani": score,
@@ -409,3 +629,32 @@ def parse_bilge_response(
     }
 
     return _apply_hybrid_protection(result, fallback_pre_analysis)
+
+
+def parse_bilge_response(
+    raw_text: Any,
+    fallback_pre_analysis: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """BİLGE çıktısını önce JSON, olmazsa satır bazlı Key-Value olarak güvenle ayrıştırır."""
+    if not isinstance(raw_text, str) or not raw_text.strip():
+        return build_fallback_result(
+            "Modelden boş veya geçersiz metin yanıtı alındı.",
+            pre_analysis=fallback_pre_analysis,
+        )
+
+    # Öncelik 1: Geçerli JSON nesnesi
+    json_candidate = extract_first_json_object(raw_text)
+    if json_candidate is not None:
+        json_data = _safe_json_loads(json_candidate)
+        if json_data is not None:
+            return _finalize_parsed_dict(json_data, fallback_pre_analysis)
+
+    # Öncelik 2: Satır bazlı Key-Value (Bilge-9B-base)
+    kv_data = _parse_key_value_text(raw_text)
+    if kv_data is not None:
+        return _finalize_parsed_dict(kv_data, fallback_pre_analysis)
+
+    return build_fallback_result(
+        "Model çıktısı ne JSON ne de satır bazlı analiz formatında ayrıştırılamadı.",
+        pre_analysis=fallback_pre_analysis,
+    )

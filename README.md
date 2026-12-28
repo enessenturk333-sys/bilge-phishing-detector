@@ -77,19 +77,19 @@ bilge-phishing-detector/
 
 ---
 
-## ☁️ Google Colab (Ücretsiz T4 GPU) ile 3 Adımda Gerçek BİLGE Çalıştırma
+## ☁️ Google Colab (Ücretsiz T4 GPU) ile Tek Tıkla Canlı Web Sitesi
 
-Yerel bilgisayarınızda güçlü bir GPU olmadan, TÜBİTAK BİLGEM BİLGE modelini **Google Colab ücretsiz T4 GPU** üzerinde 4-bit quantization ile çalıştırıp bu uygulamaya bağlayabilirsiniz:
+Yerel bilgisayarınızda PowerShell açmadan veya URL kopyalamadan **TÜBİTAK BİLGEM BİLGE (`BILGEM-AI/Bilge-9B-base`)** modelini Google Colab ücretsiz T4 GPU üzerinde çalıştırıp doğrudan canlı web arayüzünü açabilirsiniz:
 
 1. **Colab Notebook'u Açın ve T4 GPU Seçin:**
    - Sayfanın üstündeki **Open in Colab** rozetine (veya [bu bağlantıya](https://colab.research.google.com/github/enessenturk333-sys/bilge-phishing-detector/blob/main/colab/bilge_colab_server.ipynb)) tıklayın.
-   - Üst menüden **Çalışma Zamanı (Runtime) → Çalışma zamanı türünü değiştir → T4 GPU** seçeneğini aktif edin.
-2. **Sunucuyu ve Cloudflare Tünelini Başlatın:**
-   - **Hücre 1** (paketler + hesap/token gerektirmeyen `cloudflared` kurulumu), **Hücre 2** (4-bit BİLGE model yükleme) ve **Hücre 3** (FastAPI + Cloudflare Tunnel) hücrelerini sırayla çalıştırın.
-   - Hücre 3 çıktısında ekrana basılan `https://....trycloudflare.com` adresini kopyalayın. *(İsteğe bağlı olarak **Hücre 4**'ü çalıştırıp 12 otomatik testi doğrudan Colab içindeki gerçek BİLGE sunucusuna karşı koşturabilirsiniz.)*
-3. **Streamlit Arayüzünden Tek Tıkla Bağlanın:**
-   - Yerel Streamlit uygulamasını (`.\.venv\Scripts\streamlit.exe run app.py`) açın.
-   - Sol menüdeki **⚙️ BİLGE Bağlantı Ayarları** bölümünden **Simülasyon Modu (MOCK_MODE)** anahtarını kapatın, kopyaladığınız `https://....trycloudflare.com` adresini **Colab / BİLGE API URL** kutusuna yapıştırın (`/v1/chat/completions` otomatik tamamlanır) ve **🔌 Bağlantıyı Test Et** butonuna basıp gerçek BİLGE ile analize başlayın.
+   - **Çalışma Zamanı (Runtime) → Çalışma zamanı türünü değiştir → T4 GPU** seçeneğini aktif edin.
+2. **"Tümünü Çalıştır" (Run All) Deyin:**
+   - **Hücre 1–3:** Paketler, `cloudflared`, 4-bit `Bilge-9B-base` modeli ve optimize FastAPI sunucusu (`127.0.0.1:8000`) başlatılır.
+   - **Hücre 4:** 12 senaryoluk canlı BİLGE testi satır satır çalıştırılıp `tests/test_results.md` raporu gösterilir.
+   - **Hücre 5:** Streamlit web arayüzü canlı BİLGE'ye bağlı olarak başlatılır ve Cloudflare Tunnel üzerinden herkese açık tek tık linki üretilir.
+3. **Tıklayıp Konuşun:**
+   - En altta beliren **🌐 BİLGE AI Canlı Web Sitesini Aç (Tıkla ve Konuş)** butonuna tıklayın (Colab sekmesini açık bıraktığınız sürece site aktif kalır).
 
 ---
 

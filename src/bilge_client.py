@@ -375,16 +375,18 @@ class BilgeClient:
             ) from exc
 
     def analyze(self, message: str, pre_analysis: Dict[str, Any]) -> str:
-        """Mesajı BİLGE'ye (canlı modda `build_base_completion_prompt`, mock modda simülatöre) gönderir."""
+        """Mesajı BİLGE'ye (canlı modda satır bazlı tamamlama, mock modda simülatör) gönderir."""
         if self.mock_mode:
             return self._mock_analyze(message, pre_analysis)
 
         prompt = build_base_completion_prompt(message, pre_analysis)
-        raw = self._post_completion(prompt, temperature=0.0, max_tokens=280)
+        raw = self._post_completion(prompt, temperature=0.0, max_tokens=320)
         cleaned = raw.strip()
-        # Base model prompt'u "{" ile bittiği için sunucu başına "{" eklemediyse tamamla
-        if cleaned and not cleaned.startswith("{") and '"' in cleaned[:40]:
-            cleaned = "{" + cleaned
+        # Prefill ("RISK_PUANI:") nedeniyle yanıt doğrudan sayı ile başlıyorsa anahtarı tamamla
+        if cleaned and re.match(r"^:?\s*\d{1,3}\b", cleaned) and not re.match(
+            r"(?i)^r[iİ]sk[\s_]+puan", cleaned
+        ):
+            cleaned = f"RISK_PUANI: {cleaned.lstrip(':').strip()}"
         return cleaned
 
     def chat(
@@ -1082,6 +1084,37 @@ def run_full_analysis(
 
     # Katman 1: Teknik Ön Analiz (Python + Regex)
     pre_analysis = analyze_text(text)
+
+    # Anlamsız rastgele karakter girdisi (T11 vb.): LLM halüsinasyonunu ve GPU beklemesini önle
+    if (
+        (pre_analysis.get("rastgele_metin") or pre_analysis.get("is_gibberish"))
+        and not pre_analysis.get("has_technical_findings")
+    ):
+        gibberish_result = {
+            "risk_puani": 10,
+            "risk_seviyesi": "Düşük",
+            "saldiri_turu": "Anlamsız / Geçersiz İçerik",
+            "sosyal_muhendislik_taktikleri": [],
+            "supheli_cumleler": [
+                {
+                    "cumle": text.strip()[:160],
+                    "neden": "Metin anlamlı Türkçe ifadeler yerine rastgele karakter dizisi veya sembol yığını içermektedir.",
+                }
+            ],
+            "onerilen_aksiyon": (
+                "Doğrudan bir oltalama göstergesi bulunmamıştır; ancak içerik anlamsızdır. "
+                "Yanlışlıkla kopyalanmış bir metin değilse kaynağı doğrulayın veya tam mesajı tekrar girin."
+            ),
+            "girdi_engellendi": False,
+            "parse_hatasi": False,
+        }
+        return {
+            "analysis": gibberish_result,
+            "pre_analysis": pre_analysis,
+            "raw_response": "",
+            "mode": "PRE_ANALYZER_GIBBERISH_GUARD",
+            "model_name": active_client.model_name,
+        }
 
     # Katman 2: BİLGE LLM (Canlı API veya MOCK_MODE)
     try:

@@ -613,7 +613,7 @@ def render_chat_mode(client: BilgeClient) -> None:
 
         with st.chat_message("assistant"):
             render_chat_tech_alert(pre_analysis)
-            with st.spinner("BİLGE analiz ediyor..."):
+            with st.spinner("BİLGE yanıtlıyor..."):
                 reply = chat_with_bilge(api_history, pre_analysis, client=client)
             st.markdown(reply)
 

@@ -417,6 +417,7 @@ def analyze_text(text: str) -> Dict[str, Any]:
         "word_count": len(stripped.split()) if stripped else 0,
         "is_empty_or_too_short": len(stripped) < 5 or not any(ch.isalnum() for ch in stripped),
         "is_gibberish": is_gibberish,
+        "rastgele_metin": is_gibberish,
         "urls": url_info["urls"],
         "shortened_urls": url_info["shortened_urls"],
         "ip_urls": url_info["ip_urls"],
